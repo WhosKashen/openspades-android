@@ -22,16 +22,20 @@ set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
 add_subdirectory(${TP}/SDL SDL2-build)
 
-# SDL_image (static, stb_image backend for PNG/JPG; TGA is built in)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# SDL_image: built SHARED. (Built static it searches for a target SDL2::SDL2-static, which does
+# not exist because SDL2 itself is shared -> "Could NOT find PrivateSDL2".) stb_image backend for
+# PNG/JPG; TGA is built in. No vendored third-party libs are needed with the stb backend.
+set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+set(SDL2IMAGE_BACKEND_STB ON CACHE BOOL "" FORCE)
 set(SDL2IMAGE_SAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL2IMAGE_INSTALL OFF CACHE BOOL "" FORCE)
-set(SDL2IMAGE_VENDORED ON CACHE BOOL "" FORCE)
+set(SDL2IMAGE_VENDORED OFF CACHE BOOL "" FORCE)
 set(SDL2IMAGE_AVIF OFF CACHE BOOL "" FORCE)
 set(SDL2IMAGE_JXL OFF CACHE BOOL "" FORCE)
 set(SDL2IMAGE_TIF OFF CACHE BOOL "" FORCE)
 set(SDL2IMAGE_WEBP OFF CACHE BOOL "" FORCE)
 add_subdirectory(${TP}/SDL_image SDL2_image-build)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)   # everything below is static
 
 # ogg / opus (static) ; opusfile compiled directly below (HTTP support disabled)
 set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
