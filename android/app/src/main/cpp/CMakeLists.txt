@@ -97,7 +97,9 @@ set(AS_ADDONS
   ${OSSRC}/AngelScript/addons/scripthandle.cpp
   ${OSSRC}/AngelScript/addons/scripthelper.cpp
   ${OSSRC}/AngelScript/addons/scriptmath.cpp
+  ${OSSRC}/AngelScript/addons/scriptmathcomplex.cpp
   ${OSSRC}/AngelScript/addons/scriptstdstring.cpp
+  ${OSSRC}/AngelScript/addons/scriptstdstring_utils.cpp
   ${OSSRC}/AngelScript/addons/weakref.cpp)
 add_library(angelscript STATIC ${AS_CORE} ${AS_ADDONS}
   ${OSSRC}/AngelScript/source/as_callfunc_arm64_gcc.S)
