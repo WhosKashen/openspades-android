@@ -23,6 +23,11 @@ for f in "$AS_DST"/addons/*.cpp "$AS_DST"/addons/*.h; do
   b=$(basename "$f"); n=$(ls "$AS_SRC"/add_on/*/"$b" 2>/dev/null | head -1 || true)
   [ -n "$n" ] && cp "$n" "$f"
 done
+# 2.38 add-ons live in sub-folders and include each other as "../scriptarray/scriptarray.h".
+# We keep them flat, so copy the one extra header they need and rewrite those includes.
+cp "$AS_SRC/add_on/autowrapper/aswrappedcall.h" "$AS_DST/addons/"
+sed -i 's|#include "\.\./[a-z]*/|#include "|' "$AS_DST"/addons/*.cpp "$AS_DST"/addons/*.h
+if grep -n '#include "\.\./' "$AS_DST"/addons/*.cpp "$AS_DST"/addons/*.h; then echo "unfixed relative include"; exit 1; fi
 sed -i -f patches/angelscript-scriptbuilder-virtual.sed "$AS_DST/addons/scriptbuilder.h"
 grep -q "virtual int LoadScriptSection" "$AS_DST/addons/scriptbuilder.h" || { echo "scriptbuilder patch failed"; exit 1; }
 echo "AngelScript: $(grep -o 'ANGELSCRIPT_VERSION_STRING *"[^"]*"' "$AS_DST/include/angelscript.h")"

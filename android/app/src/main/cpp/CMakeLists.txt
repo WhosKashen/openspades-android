@@ -135,7 +135,9 @@ target_include_directories(main PRIVATE
   ${OSSRC} ${OSSRC}/ENet/include ${OSSRC}/json/include
   ${TP}/SDL/include ${TP}/SDL_image/include
   ${TP}/freetype/include ${TP}/curl/include)
-target_compile_options(main PRIVATE -std=gnu++11 -w -O2 -fPIC -fexceptions -frtti)
+# -std=gnu++11 / -frtti are C++-only flags: clang errors on them for the C files (ENet, kiss_fft, unzip)
+target_compile_options(main PRIVATE -w -O2 -fPIC -fexceptions
+  $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++11> $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 target_compile_definitions(main PRIVATE
   # ENet: bionic has all of these (gethostbyname_r deliberately omitted -> ENet falls back)
   HAS_FCNTL=1 HAS_POLL=1 HAS_INET_PTON=1 HAS_INET_NTOP=1 HAS_MSGHDR_FLAGS=1 HAS_SOCKLEN_T=1
