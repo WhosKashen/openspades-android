@@ -28,6 +28,20 @@ done
 cp "$AS_SRC/add_on/autowrapper/aswrappedcall.h" "$AS_DST/addons/"
 sed -i 's|#include "\.\./[a-z]*/|#include "|' "$AS_DST"/addons/*.cpp "$AS_DST"/addons/*.h
 if grep -n '#include "\.\./' "$AS_DST"/addons/*.cpp "$AS_DST"/addons/*.h; then echo "unfixed relative include"; exit 1; fi
+# AngelScript 2.38 add-on bug: on Android the "restore locale" lines are outside the #if that
+# declares orig_locale/locale -> "use of undeclared identifier 'orig_locale'". Move them inside.
+python3 - "$AS_DST/addons/scriptstdstring.cpp" <<'PY'
+import re,sys
+p=sys.argv[1]
+s=open(p,encoding='latin-1',newline='').read()      # file has a non-UTF-8 byte; keep bytes intact
+pat=re.compile(r"(#if !defined\(ANDROID\) && !defined\(__psp2__\)(\r?\n))#endif\r?\n(\tuselocale\(orig_locale\);\r?\n\tfreelocale\(locale\);\r?\n)#endif")
+m=pat.search(s)
+assert m, "locale block not found (AngelScript version changed?)"
+nl=m.group(2)
+s=s[:m.start()]+m.group(1)+m.group(3)+"#endif"+nl+"#endif"+s[m.end():]
+open(p,'w',encoding='latin-1',newline='').write(s)
+print("patched scriptstdstring.cpp locale block")
+PY
 sed -i -f patches/angelscript-scriptbuilder-virtual.sed "$AS_DST/addons/scriptbuilder.h"
 grep -q "virtual int LoadScriptSection" "$AS_DST/addons/scriptbuilder.h" || { echo "scriptbuilder patch failed"; exit 1; }
 echo "AngelScript: $(grep -o 'ANGELSCRIPT_VERSION_STRING *"[^"]*"' "$AS_DST/include/angelscript.h")"
