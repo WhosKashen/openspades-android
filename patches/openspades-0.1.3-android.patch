@@ -1,0 +1,338 @@
+diff --git a/Sources/Draw/GLProgramManager.cpp b/Sources/Draw/GLProgramManager.cpp
+index 692397e..c268876 100644
+--- a/Sources/Draw/GLProgramManager.cpp
++++ b/Sources/Draw/GLProgramManager.cpp
+@@ -141,6 +141,58 @@ namespace spades {
+ 			return p;
+ 		}
+ 
++#ifdef __ANDROID__
++		// ---- OpenGL ES 3.0 translation of the (GLSL 1.10 style) OpenSpades shaders ----
++		// The shipped shaders use `attribute`/`varying`/`gl_FragColor`/`texture2D`/`shadow2D`
++		// and have no #version line. GLSL ES 3.00 removed those, so we prepend a prelude that
++		// maps them onto their ES 3.00 equivalents. The prelude is also used verbatim by
++		// tools/validate_shaders.py so shaders can be validated offline with glslang.
++		static std::string GetESShaderPrelude(GLShader::Type type) {
++			std::string s = "#version 300 es\n"
++			                "precision highp float;\n"
++			                "precision highp int;\n"
++			                "precision highp sampler2D;\n"
++			                "precision highp sampler3D;\n"
++			                "precision highp sampler2DArray;\n"
++			                "precision highp sampler2DShadow;\n"
++			                "#define texture2D texture\n"
++			                "#define texture2DLod textureLod\n"
++			                "#define texture2DProj textureProj\n"
++			                "#define texture3D texture\n"
++			                "#define texture2DArray texture\n";
++			if (type == GLShader::VertexShader) {
++				s += "#define attribute in\n"
++				     "#define varying out\n";
++			} else {
++				s += "#define varying in\n"
++				     "layout(location = 0) out vec4 spadesFragColor;\n"
++				     "#define gl_FragColor spadesFragColor\n"
++				     "vec4 shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n";
++			}
++			return s;
++		}
++
++		// "#extension GL_EXT_texture_array" is meaningless (and illegal after the prelude) in ES 3.
++		static std::string StripUnsupportedExtensionLines(const std::string &src) {
++			std::string out;
++			size_t pos = 0;
++			while (pos < src.size()) {
++				size_t eol = src.find('\n', pos);
++				if (eol == std::string::npos)
++					eol = src.size();
++				std::string line = src.substr(pos, eol - pos);
++				if (line.find("#extension GL_EXT_texture_array") == std::string::npos) {
++					out += line;
++					out += '\n';
++				} else {
++					out += "\n"; // keep line numbers stable for error messages
++				}
++				pos = eol + 1;
++			}
++			return out;
++		}
++#endif
++
+ 		GLShader *GLProgramManager::CreateShader(const std::string &name) {
+ 			SPADES_MARK_FUNCTION();
+ 
+@@ -161,6 +213,11 @@ namespace spades {
+ 
+ 			std::string finalSource;
+ 
++#ifdef __ANDROID__
++			finalSource += GetESShaderPrelude(type);
++			text = StripUnsupportedExtensionLines(text);
++#endif
++
+ 			if (settings.r_hdr) {
+ 				finalSource += "#define USE_HDR 1\n";
+ 				finalSource += "#define LINEAR_FRAMEBUFFER 1\n";
+diff --git a/Sources/Gui/Main.cpp b/Sources/Gui/Main.cpp
+index a129570..4f2e5b8 100644
+--- a/Sources/Gui/Main.cpp
++++ b/Sources/Gui/Main.cpp
+@@ -365,6 +365,19 @@ int main(int argc, char **argv) {
+ 			setIcon(hCon);
+ 		}
+ 
++#elif defined(__ANDROID__)
++		{
++			// Game data (*.pak, PackageInfo.json) is imported by the launcher into
++			// <app internal files dir>/Resources. User settings and logs go to
++			// <app internal files dir>/UserResources.
++			const char *internalPath = SDL_AndroidGetInternalStoragePath();
++			std::string base = internalPath ? internalPath : ".";
++			spades::FileManager::AddFileSystem(
++			  new spades::DirectoryFileSystem(base + "/Resources", false));
++			spades::g_userResourceDirectory = base + "/UserResources";
++			spades::FileManager::AddFileSystem(
++			  new spades::DirectoryFileSystem(spades::g_userResourceDirectory, true));
++		}
+ #elif defined(__APPLE__)
+ 		std::string home = getenv("HOME");
+ 		spades::FileManager::AddFileSystem(new spades::DirectoryFileSystem("./Resources", false));
+@@ -599,7 +612,12 @@ int main(int argc, char **argv) {
+ 
+ 		// everything is now ready!
+ 		if (!g_autoconnect) {
++#ifdef __ANDROID__
++			// The desktop "startup window" (settings dialog) is not used on Android.
++			if (true) {
++#else
+ 			if (!((int)cl_showStartupWindow != 0 || splashWindow->IsStartupScreenRequested())) {
++#endif
+ 				splashWindow.reset();
+ 
+ 				SPLog("Starting main screen");
+diff --git a/Sources/Gui/SDLGLDevice.cpp b/Sources/Gui/SDLGLDevice.cpp
+index 66c7686..567b5bd 100644
+--- a/Sources/Gui/SDLGLDevice.cpp
++++ b/Sources/Gui/SDLGLDevice.cpp
+@@ -28,7 +28,8 @@
+ 
+ using namespace spades::draw;
+ 
+-#ifndef __APPLE__
++// GLEW is only used on desktop GL (not macOS, not Android/GLES).
++#if !defined(__APPLE__) && !defined(__ANDROID__)
+ #define GLEW 1
+ #endif
+ 
+@@ -131,7 +132,7 @@ namespace spades {
+ 
+ 			SDL_GL_MakeCurrent(window, context);
+ 
+-#ifndef __APPLE__
++#ifdef GLEW
+ 			GLenum err = glewInit();
+ 			if (GLEW_OK != err) {
+ 				SPRaise("GLEW error: %s", glewGetErrorString(err));
+@@ -297,8 +298,16 @@ namespace spades {
+ 				case CullFace: type = GL_CULL_FACE; break;
+ 				case Blend: type = GL_BLEND; break;
+ 				case Texture2D: type = GL_TEXTURE_2D; break;
++#ifdef __ANDROID__
++				// OpenGL ES has no glEnable(GL_MULTISAMPLE) / GL_FRAMEBUFFER_SRGB:
++				// multisampling is implied by the framebuffer's sample count and sRGB
++				// is selected by the attachment's internal format. Nothing to toggle.
++				case Multisample:
++				case FramebufferSRGB: return;
++#else
+ 				case Multisample: type = GL_MULTISAMPLE; break;
+ 				case FramebufferSRGB: type = GL_FRAMEBUFFER_SRGB; break;
++#endif
+ 				default: SPInvalidEnum("state", state);
+ 			}
+ 			if (b)
+@@ -1191,8 +1200,12 @@ namespace spades {
+ 		}
+ 
+ 		void SDLGLDevice::VertexAttribDivisor(UInteger index, UInteger divisor) {
++#ifdef __ANDROID__
++			glVertexAttribDivisor(index, divisor); // core in ES 3.0
++#else
+ 			CheckExistence(glVertexAttribDivisorARB);
+ 			glVertexAttribDivisorARB(index, divisor);
++#endif
+ 			CheckError();
+ 		}
+ 
+@@ -1331,7 +1344,13 @@ namespace spades {
+ 					ret = glCreateShader(GL_FRAGMENT_SHADER);
+ 					break;
+ 				case draw::IGLDevice::VertexShader: ret = glCreateShader(GL_VERTEX_SHADER); break;
++#ifdef __ANDROID__
++				case draw::IGLDevice::GeometryShader:
++					// Geometry shaders are not part of OpenGL ES 3.0.
++					SPRaise("Geometry shaders are not supported on OpenGL ES 3.0");
++#else
+ 				case draw::IGLDevice::GeometryShader: ret = glCreateShader(GL_GEOMETRY_SHADER); break;
++#endif
+ 				default: SPInvalidEnum("type", type);
+ 			}
+ #endif
+@@ -1866,11 +1885,15 @@ namespace spades {
+ 				case GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT: return FramebufferIncompleteAttachment;
+ 				case GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT:
+ 					return FramebufferIncompleteMissingAttachment;
++#ifndef __ANDROID__ // these status codes do not exist in OpenGL ES 3.0
+ 				case GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER: return FramebufferIncompleteDrawBuffer;
+ 				case GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER: return FramebufferIncompleteReadBuffer;
++#endif
+ 				case GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: return FramebufferIncompleteMultisample;
++#ifndef __ANDROID__
+ 				case GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS:
+ 					return FramebufferIncompleteLayerTargets;
++#endif
+ 				default: return FramebufferUnsupported;
+ 			}
+ 		}
+diff --git a/Sources/Gui/SDLRunner.cpp b/Sources/Gui/SDLRunner.cpp
+index cff3ecc..d22133d 100644
+--- a/Sources/Gui/SDLRunner.cpp
++++ b/Sources/Gui/SDLRunner.cpp
+@@ -454,6 +454,13 @@ namespace spades {
+ 				switch (rtype) {
+ 					case RendererType::GL:
+ 						sdlFlags = SDL_WINDOW_OPENGL;
++#ifdef __ANDROID__
++						// OpenGL ES 3.0 (the renderer is ported via Imports/GLESCompat.h)
++						SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
++						SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++						SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
++						sdlFlags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_ALLOW_HIGHDPI;
++#endif
+ 						SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+ 						SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+ 						if (!r_allowSoftwareRendering)
+diff --git a/Sources/Gui/SplashWindow.cpp b/Sources/Gui/SplashWindow.cpp
+index efb5b64..6b404f4 100644
+--- a/Sources/Gui/SplashWindow.cpp
++++ b/Sources/Gui/SplashWindow.cpp
+@@ -31,6 +31,11 @@ static const unsigned char splashImage[] = {
+ namespace spades
+ {
+ 	SplashWindow::SplashWindow() : window(nullptr), surface(nullptr), startupScreenRequested(false) {
++#ifdef __ANDROID__
++		// Android: a second borderless window makes no sense, the main game window is
++		// the only SDL window. window == nullptr is already handled by the other methods.
++		return;
++#endif
+ 
+ 		spades::MemoryStream stream(reinterpret_cast<const char *>(splashImage),
+ 									sizeof(splashImage));
+diff --git a/Sources/Imports/GLESCompat.h b/Sources/Imports/GLESCompat.h
+new file mode 100644
+index 0000000..9c81755
+--- /dev/null
++++ b/Sources/Imports/GLESCompat.h
+@@ -0,0 +1,84 @@
++// GLESCompat.h -- part of the OpenSpades Android port (GPLv3, same as OpenSpades).
++//
++// OpenSpades 0.1.3 was written against desktop OpenGL 3.x. This header maps the
++// handful of desktop-only entry points / enums it uses onto OpenGL ES 3.0
++// equivalents so the renderer can build with the Android NDK.
++//
++// Anything that has NO ES equivalent is implemented as a documented fallback
++// here, never silently dropped without a comment.
++#pragma once
++
++#if defined(__ANDROID__)
++
++#include <GLES3/gl3.h>
++#include <GLES2/gl2ext.h>
++
++// ---- depth: ES uses the 'f' variants --------------------------------------
++#define glDepthRange glDepthRangef
++#define glClearDepth glClearDepthf
++
++// ---- BGRA upload: ES only has it via GL_EXT_texture_format_BGRA8888 --------
++#ifndef GL_BGRA
++#define GL_BGRA GL_BGRA_EXT
++#endif
++
++// ---- Buffer mapping --------------------------------------------------------
++// Desktop glMapBuffer(target, access) has no length; ES 3.0 only has
++// glMapBufferRange. Map the whole buffer (size queried from the buffer object).
++#ifndef GL_READ_ONLY
++#define GL_READ_ONLY 0x88B8
++#endif
++#ifndef GL_WRITE_ONLY
++#define GL_WRITE_ONLY 0x88B9
++#endif
++#ifndef GL_READ_WRITE
++#define GL_READ_WRITE 0x88BA
++#endif
++static inline void *spadesGLESMapBuffer(GLenum target, GLenum access) {
++	GLint size = 0;
++	glGetBufferParameteriv(target, GL_BUFFER_SIZE, &size);
++	GLbitfield flags = 0;
++	if (access == GL_READ_ONLY)
++		flags = GL_MAP_READ_BIT;
++	else if (access == GL_WRITE_ONLY)
++		flags = GL_MAP_WRITE_BIT;
++	else
++		flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT;
++	return glMapBufferRange(target, 0, size, flags);
++}
++#define glMapBuffer spadesGLESMapBuffer
++
++// ---- Occlusion queries -----------------------------------------------------
++// Conditional rendering does not exist in ES. Callers use it purely as an
++// optimisation (skip draws if the query says "not visible"); rendering
++// unconditionally is visually identical, just slower.
++#ifndef GL_QUERY_WAIT
++#define GL_QUERY_WAIT 0x8E13
++#define GL_QUERY_NO_WAIT 0x8E14
++#define GL_QUERY_BY_REGION_WAIT 0x8E15
++#define GL_QUERY_BY_REGION_NO_WAIT 0x8E16
++#endif
++static inline void spadesGLESBeginConditionalRender(GLuint, GLenum) {}
++static inline void spadesGLESEndConditionalRender() {}
++#define glBeginConditionalRender spadesGLESBeginConditionalRender
++#define glEndConditionalRender spadesGLESEndConditionalRender
++
++// ---- 64-bit query results (timer queries) ----------------------------------
++// ES 3.0 only has 32-bit results. Used only by the optional GPU profiler.
++static inline void spadesGLESGetQueryObjectui64v(GLuint id, GLenum pname, GLuint64 *p) {
++	GLuint v = 0;
++	glGetQueryObjectuiv(id, pname, &v);
++	*p = v;
++}
++#define glGetQueryObjectui64v spadesGLESGetQueryObjectui64v
++
++// ---- enums with ES spellings ------------------------------------------------
++#define GL_SAMPLES_PASSED GL_ANY_SAMPLES_PASSED // ES3: boolean occlusion only
++#define GL_TIME_ELAPSED GL_TIME_ELAPSED_EXT     // EXT_disjoint_timer_query
++#define GL_STENCIL_INDEX GL_STENCIL_INDEX8      // renderbuffer format
++#define GL_RGB5 GL_RGB565                       // closest ES renderbuffer format
++#ifndef GL_UNSIGNED_SHORT_1_5_5_5_REV
++#define GL_UNSIGNED_SHORT_1_5_5_5_REV GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT
++#endif
++
++#endif // __ANDROID__
+diff --git a/Sources/Imports/OpenGL.h b/Sources/Imports/OpenGL.h
+index d63a5bd..d127558 100644
+--- a/Sources/Imports/OpenGL.h
++++ b/Sources/Imports/OpenGL.h
+@@ -9,7 +9,13 @@
+ #pragma once
+ 
+ // TODO: support other platform
+-#if __APPLE__
++#if defined(__ANDROID__)
++// Android port: OpenGL ES 3.x (no GLEW). Desktop-only entry points are
++// provided by GLESCompat.h on top of ES 3 core + common extensions.
++#include <GLES3/gl3.h>
++#include <GLES2/gl2ext.h>
++#include "GLESCompat.h"
++#elif __APPLE__
+ #include <OpenGL/gl3.h>
+ #include <OpenGL/gl3ext.h>
+ #else
