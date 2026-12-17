@@ -1,3 +1,18 @@
+diff --git a/Sources/Client/MumbleLink.cpp b/Sources/Client/MumbleLink.cpp
+index a0279d5..9cf8d02 100644
+--- a/Sources/Client/MumbleLink.cpp
++++ b/Sources/Client/MumbleLink.cpp
+@@ -73,6 +73,10 @@ namespace spades {
+ 			priv->obj = nullptr;
+ 			return false;
+ 		}
++#elif defined(__ANDROID__)
++		// Mumble positional audio uses POSIX shared memory (shm_open), which Android's libc does
++		// not provide. Not applicable on Android: report "Mumble not available".
++		return false;
+ #else
+ 		std::string name = "/MumbleLink." + std::to_string(getuid());
+ 
 diff --git a/Sources/Draw/GLProgramManager.cpp b/Sources/Draw/GLProgramManager.cpp
 index 692397e..c268876 100644
 --- a/Sources/Draw/GLProgramManager.cpp

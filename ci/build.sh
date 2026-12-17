@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ci/build.sh [apt|sdk|deps|source|gradle|verify|all]   (default: all)
+# Usage: ci/build.sh [apt|sdk|deps|source|native|gradle|verify|all]   (default: all)
 # Each stage appends to out/build.log (uploaded as a CI artifact even on failure).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +21,19 @@ do_apt() {
 do_sdk()    { step "Android SDK + NDK";            bash ci/setup_sdk.sh; }
 do_deps()   { step "dependencies (pinned)";        bash ci/fetch_deps.sh; }
 do_source() { step "patched OpenSpades source";    bash ci/prepare_source.sh; }
+do_native() {
+  step "native compile (keeps going after errors, collects ALL of them)"
+  NDK="$ANDROID_HOME/ndk/26.3.11579264"; CM="$ANDROID_HOME/cmake/3.22.1/bin"
+  "$CM/cmake" -S android/app/src/main/cpp -B native-build -G Ninja -DCMAKE_MAKE_PROGRAM="$CM/ninja" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a \
+    -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_POLICY_VERSION_MINIMUM=3.5 > out/native_configure.log 2>&1 \
+    || { echo "CMAKE CONFIGURE FAILED"; grep -n -B2 -A12 "CMake Error" out/native_configure.log | cut -c1-220 | head -60; exit 1; }
+  set +e; "$CM/ninja" -C native-build -k 0 > out/native_build.log 2>&1; RC=$?; set -e
+  grep -E "error:|undefined (reference|symbol)|FAILED:" out/native_build.log | sed -E 's#/home/runner/work/[^ ]*/openspades/Sources/##; s#/home/runner/work/[^ ]*/third_party/##' | cut -c1-260 | sort -u > out/native_errors.txt || true
+  echo "native build exit code: $RC   (errors listed: $(grep -c 'error:' out/native_errors.txt || true))"
+  if [ "$RC" != "0" ]; then echo "=== ALL ERRORS ==="; head -n 120 out/native_errors.txt; exit 1; fi
+}
 do_gradle() {
   step "Gradle build (assembleDebug, arm64-v8a only)"
   GRADLE_VER=8.9
@@ -39,7 +52,7 @@ do_verify() {
   echo "BUILD OK -> out/OpenSpades-android-arm64-debug.apk"
 }
 case "$STAGE" in
-  apt) do_apt;; sdk) do_sdk;; deps) do_deps;; source) do_source;; gradle) do_gradle;; verify) do_verify;;
-  all) do_apt; do_sdk; do_deps; do_source; do_gradle; do_verify;;
+  apt) do_apt;; sdk) do_sdk;; deps) do_deps;; source) do_source;; native) do_native;; gradle) do_gradle;; verify) do_verify;;
+  all) do_apt; do_sdk; do_deps; do_source; do_native; do_gradle; do_verify;;
   *) echo "unknown stage $STAGE"; exit 2;;
 esac

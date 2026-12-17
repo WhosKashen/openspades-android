@@ -30,9 +30,11 @@ jobs:
         run: bash ci/build.sh deps
       - name: "4 - Patch OpenSpades source"
         run: bash ci/build.sh source
-      - name: "5 - Compile (Gradle + CMake, slowest)"
+      - name: "5 - Native compile (lists ALL errors)"
+        run: bash ci/build.sh native
+      - name: "6 - Package APK (Gradle)"
         run: bash ci/build.sh gradle
-      - name: "6 - Verify APK"
+      - name: "7 - Verify APK"
         run: bash ci/build.sh verify
       - uses: actions/upload-artifact@v4
         if: always()
