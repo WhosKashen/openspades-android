@@ -11,12 +11,18 @@ step() { echo; echo "##### $* #####"; }
 SUDO=""; [ "$(id -u)" != "0" ] && SUDO="sudo"
 
 do_apt() {
+  do_check_sources
   step "apt packages"
   echo "=== OpenSpades Android build  $(date -u +%FT%TZ) ==="; uname -a; nproc; free -m | head -2; df -h . | tail -1
   export DEBIAN_FRONTEND=noninteractive
   $SUDO apt-get update -qq
   $SUDO apt-get install -y -qq --no-install-recommends git curl unzip ca-certificates python3 patch ccache ninja-build make > /dev/null
   ccache --max-size=2G || true
+}
+do_check_sources() {
+  for f in android/app/src/main/java/org/openspades/android/LauncherActivity.kt android/app/src/main/java/org/openspades/android/GameActivity.kt; do
+    [ -f "$f" ] || { echo "MISSING $f (is it git-ignored / not pushed?)"; exit 1; }
+  done
 }
 do_sdk()    { step "Android SDK + NDK";            bash ci/setup_sdk.sh; }
 do_deps()   { step "dependencies (pinned)";        bash ci/fetch_deps.sh; }

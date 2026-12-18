@@ -19,3 +19,8 @@ sys.exit(0 if m==0xb7 else 1)
 PY
 echo "--- no Windows binaries inside:"
 if unzip -l "$APK" | grep -i -E "\.exe|\.dll|wine|winlator"; then echo "FOUND WINDOWS FILES"; exit 1; else echo "ok"; fi
+echo "--- launcher + game activity classes must be inside classes.dex:"
+TMP2=$(mktemp -d); unzip -q -o "$APK" 'classes*.dex' -d "$TMP2"
+for c in LauncherActivity GameActivity org/libsdl/app/SDLActivity; do
+  if cat "$TMP2"/classes*.dex | strings | grep -q "$c"; then echo "ok: $c"; else echo "MISSING CLASS: $c (Kotlin sources not built/committed?)"; exit 1; fi
+done
