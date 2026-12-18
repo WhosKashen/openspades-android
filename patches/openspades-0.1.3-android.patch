@@ -1,3 +1,29 @@
+diff --git a/Sources/Audio/ALFuncs.cpp b/Sources/Audio/ALFuncs.cpp
+index 3a877b2..49b4475 100644
+--- a/Sources/Audio/ALFuncs.cpp
++++ b/Sources/Audio/ALFuncs.cpp
+@@ -29,8 +29,13 @@ DEFINE_SPADES_SETTING(s_alDriver, "/System/Library/Frameworks/OpenAL.framework/O
+ #elif defined(WIN32)
+ DEFINE_SPADES_SETTING(s_alDriver, "OpenAL32.dll");
+ #else
++#if defined(__ANDROID__)
++// libopenal.so is bundled in the APK and already loaded by name.
++DEFINE_SPADES_SETTING(s_alDriver, "libopenal.so");
++#else
+ DEFINE_SPADES_SETTING(s_alDriver, "libopenal.so.1;libopenal.so.0;libopenal.so");
+ #endif
++#endif
+ 
+ DEFINE_SPADES_SETTING(s_alErrorFatal, "1");
+ 
+@@ -318,6 +323,7 @@ namespace al {
+ 		L(alcGetEnumValue);
+ 		L(alcGetString);
+ 		L(alcGetIntegerv);
++		SPLog("OpenAL symbols linked.");
+ 	}
+ 
+ 	const char *DescribeError(ALenum e) {
 diff --git a/Sources/Client/MumbleLink.cpp b/Sources/Client/MumbleLink.cpp
 index a0279d5..9cf8d02 100644
 --- a/Sources/Client/MumbleLink.cpp
@@ -13,6 +39,41 @@ index a0279d5..9cf8d02 100644
  #else
  		std::string name = "/MumbleLink." + std::to_string(getuid());
  
+diff --git a/Sources/Core/DynamicLibrary.cpp b/Sources/Core/DynamicLibrary.cpp
+index cb02ec1..1df692d 100644
+--- a/Sources/Core/DynamicLibrary.cpp
++++ b/Sources/Core/DynamicLibrary.cpp
+@@ -96,17 +96,25 @@ namespace spades {
+ 
+ 		name = fn;
+ 		handle = dlopen(fn, RTLD_LAZY);
++		SPLog("dlopen('%s') -> %s", fn, handle ? "ok" : "failed");
+ #ifndef __OpenBSD__
+ 		if (handle == nullptr && strchr(fn, '/') == nullptr && strchr(fn, '\\') == nullptr) {
++			// SDL_GetBasePath() returns NULL on some platforms (e.g. Android); constructing a
++			// std::string from NULL crashes, so it must be checked.
+ 			char *baseDir = SDL_GetBasePath();
+-			std::string newPath = baseDir;
+-			newPath += "/";
+-			newPath += fn;
+-			handle = dlopen(newPath.c_str(), RTLD_LAZY);
++			if (baseDir) {
++				std::string newPath = baseDir;
++				SDL_free(baseDir);
++				newPath += "/";
++				newPath += fn;
++				handle = dlopen(newPath.c_str(), RTLD_LAZY);
++				SPLog("dlopen('%s') -> %s", newPath.c_str(), handle ? "ok" : "failed");
++			}
+ 		}
+ #endif
+ 		if (handle == nullptr) {
+-			std::string err = dlerror();
++			const char *errc = dlerror();
++			std::string err = errc ? errc : "(no error text)";
+ 			SPRaise("Failed to dlload '%s': %s", fn, err.c_str());
+ 		}
+ 	}
 diff --git a/Sources/Draw/GLProgramManager.cpp b/Sources/Draw/GLProgramManager.cpp
 index 692397e..c268876 100644
 --- a/Sources/Draw/GLProgramManager.cpp
