@@ -49,10 +49,99 @@ class LauncherActivity : Activity() {
         root.addView(play)
         root.addView(button("Diagnostics") { showDiagnostics() })
         root.addView(button("Share logs / diagnostics") { shareLogs() })
+        root.addView(button("Exit") { exitApp() })
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0f1115")); addView(root) })
     }
 
-    override fun onResume() { super.onResume(); archiveLog(); refresh() }
+    override fun onResume() {
+        super.onResume(); archiveLog(); refresh()
+        if (fatalFile.exists() && (fatalDialog == null || fatalDialog?.isShowing != true)) showFatal()
+    }
+
+    override fun onDestroy() {
+        try { fatalDialog?.dismiss() } catch (e: Exception) { }
+        fatalDialog = null
+        super.onDestroy()
+    }
+
+    // ---- fatal error screen ------------------------------------------------------------------
+    // The native engine writes UserResources/fatal.txt and returns from SDL_main, so GameActivity
+    // finishes and the launcher comes back to the front. The marker survives until the user exits,
+    // so a fatal error is never swallowed, and the log is archived (not deleted) first.
+    private val fatalFile get() = File(userDir, "fatal.txt")
+    private var fatalDialog: android.app.AlertDialog? = null
+
+    private fun failedStage(): String {
+        return try {
+            val log = File(userDir, "SystemMessages.log")
+            if (!log.exists()) return "(no log)"
+            val lines = log.readLines()
+            val shader = lines.lastOrNull { it.contains("SHADER COMPILE FAILED") || it.contains("PROGRAM LINK FAILED") }
+            if (shader != null) return shader
+            val progress = Regex("(Starting|Initializ|Loading|Creating|Registering|Building|allocated|Created|compiled|linked)")
+            val fatalIdx = lines.indexOfLast { it.contains("Terminating due to the fatal error") || it.contains("Unhandled exception") }
+            val upTo = if (fatalIdx >= 0) lines.subList(0, fatalIdx) else lines
+            upTo.lastOrNull { progress.containsMatchIn(it) } ?: "(unknown)"
+        } catch (e: Exception) { "(unreadable)" }
+    }
+
+    private fun showFatal() {
+        archiveLog()
+        val msg = try { fatalFile.readText().trim() } catch (e: Exception) { "(unreadable)" }
+        val tv = TextView(this).apply {
+            text = "OpenSpades stopped because of a fatal error.\n\nError:\n" + msg +
+                "\n\nStartup stage that failed:\n" + failedStage() +
+                "\n\nThe full log is kept. Nothing restarts automatically."
+            setTextIsSelectable(true); setPadding(40, 24, 40, 24); textSize = 13f
+        }
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        fatalDialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Fatal error")
+            .setView(sv)
+            .setCancelable(true)
+            .setOnCancelListener { exitToHome() } // Back button = Exit to Android launcher
+            .setPositiveButton("Exit to Android Launcher", null)
+            .setNeutralButton("View Diagnostics", null)
+            .setNegativeButton("Export Diagnostic Report", null)
+            .create()
+        fatalDialog?.setOnShowListener { d ->
+            val dlg = d as android.app.AlertDialog
+            // Listeners set here so that View/Export do not dismiss the fatal screen.
+            dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener { dlg.setOnCancelListener(null); dlg.dismiss(); exitToHome() }
+            dlg.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener { showDiagnostics() }
+            dlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setOnClickListener { exportReportZip() }
+        }
+        fatalDialog?.show()
+    }
+
+    private fun archiveFatalMarker() {
+        try {
+            if (fatalFile.exists()) {
+                reportsDir.mkdirs()
+                fatalFile.copyTo(File(reportsDir, "fatal-" + System.currentTimeMillis() + ".txt"), true)
+                fatalFile.delete()
+            }
+        } catch (e: Exception) { }
+    }
+
+    // Sends the user to the Android home screen and removes this task. Nothing is relaunched.
+    private fun exitToHome() {
+        archiveLog()
+        archiveFatalMarker()
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) { }
+        exitApp()
+    }
+
+    // Closes the launcher without leaving a game activity behind. The game runs in this same
+    // process; once it has returned from SDL_main there is nothing left to stop.
+    private fun exitApp() {
+        archiveLog()
+        try { fatalDialog?.dismiss() } catch (e: Exception) { }
+        finishAndRemoveTask()
+    }
 
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#2a6df4"))
@@ -241,6 +330,13 @@ class LauncherActivity : Activity() {
                 add("startup-stages.txt", logLines.filter { stage.containsMatchIn(it) }.joinToString("\n").toByteArray())
                 val gl = Regex("(SDLGLDevice|GL ERROR|TexImage|GLRenderer|GLProgram|Shader|shader)")
                 add("opengl.txt", logLines.filter { gl.containsMatchIn(it) }.joinToString("\n").toByteArray())
+                val first = logLines.indexOfFirst { it.contains("SHADER COMPILE FAILED") || it.contains("PROGRAM LINK FAILED") }
+                if (first >= 0) {
+                    val tail = Regex("(SHADER|PROGRAM LINK FAILED|\\d+ (>>|  )\\| )")
+                    val last = logLines.indexOfLast { tail.containsMatchIn(it) }
+                    add("shader-failures.txt", logLines.subList(first, maxOf(first + 1, last + 1)).joinToString("\n").toByteArray())
+                }
+                if (fatalFile.exists()) add("fatal.txt", fatalFile.readBytes())
                 reportsDir.listFiles()?.sortedBy { it.name }?.forEach { add("earlier-runs/" + it.name, it.readBytes()) }
             }
             Toast.makeText(this, "Saved to " + where, Toast.LENGTH_LONG).show()

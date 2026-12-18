@@ -117,11 +117,126 @@ index cb02ec1..1df692d 100644
  			SPRaise("Failed to dlload '%s': %s", fn, err.c_str());
  		}
  	}
+diff --git a/Sources/Draw/GLProgram.cpp b/Sources/Draw/GLProgram.cpp
+index 1cff5fe..c7545cc 100644
+--- a/Sources/Draw/GLProgram.cpp
++++ b/Sources/Draw/GLProgram.cpp
+@@ -23,6 +23,7 @@
+ 
+ #include <Core/Debug.h>
+ #include <Core/Exception.h>
++#include <Core/Stopwatch.h>
+ #include "GLProgram.h"
+ #include "GLShader.h"
+ 
+@@ -35,13 +36,61 @@ namespace spades {
+ 		GLProgram::~GLProgram() {
+ 			SPADES_MARK_FUNCTION();
+ 			device->DeleteProgram(handle);
++			for (size_t i = 0; i < merged.size(); i++)
++				delete merged[i];
+ 		}
+ 
+ 		void GLProgram::Attach(spades::draw::GLShader *shader) {
+ 			SPADES_MARK_FUNCTION();
++			if (shader->IsDeferred()) {
++				pending.push_back(shader);
++				return;
++			}
+ 			device->AttachShader(handle, shader->GetHandle());
+ 		}
+ 
++		// OpenGL ES cannot link several separately compiled shader objects of the same stage
++		// (a function declared in one file and defined in another is a compile error there),
++		// but OpenSpades' .program files rely on exactly that. Merge the files of each stage
++		// into one shader, in the order listed, then compile and attach it.
++		void GLProgram::AttachMergedShaders() {
++			static const GLShader::Type stages[2] = {GLShader::VertexShader,
++			                                         GLShader::FragmentShader};
++			for (int t = 0; t < 2; t++) {
++				std::vector<std::string> bodies;
++				std::string names;
++				std::string header;
++				for (size_t i = 0; i < pending.size(); i++) {
++					if (pending[i]->GetType() != stages[t])
++						continue;
++					if (bodies.empty())
++						header = pending[i]->GetHeader();
++					bodies.push_back(pending[i]->GetBody());
++					if (!names.empty())
++						names += ", ";
++					names += pending[i]->GetName();
++				}
++				if (bodies.empty())
++					continue;
++				GLShader *m = new GLShader(device, stages[t]);
++				m->SetName("program '" + name + "': " + names);
++				m->AddSource(header + GLShader::MergeBodies(bodies));
++				Stopwatch sw;
++				try {
++					m->Compile();
++				} catch (...) {
++					delete m;
++					throw;
++				}
++				SPLog("Compiled %s shader of program '%s' from %d file(s) [%s] in %.3fms",
++				      t == 0 ? "vertex" : "fragment", name.c_str(), (int)bodies.size(),
++				      names.c_str(), sw.GetTime() * 1000.);
++				device->AttachShader(handle, m->GetHandle());
++				merged.push_back(m);
++			}
++			pending.clear();
++		}
++
+ 		void GLProgram::Attach(IGLDevice::UInteger shader) {
+ 			SPADES_MARK_FUNCTION();
+ 			device->AttachShader(handle, shader);
+@@ -49,6 +98,8 @@ namespace spades {
+ 
+ 		void GLProgram::Link() {
+ 			SPADES_MARK_FUNCTION();
++			if (!pending.empty())
++				AttachMergedShaders();
+ 			device->LinkProgram(handle);
+ 
+ 			std::vector<char> errMsg;
+@@ -64,6 +115,7 @@ namespace spades {
+ 			if (device->GetProgramInteger(handle, IGLDevice::LinkStatus) == 0) {
+ 				// error
+ 
++				SPLog("PROGRAM LINK FAILED: '%s': %s", name.c_str(), err.c_str());
+ 				SPRaise("Error while linking a program '%s':\n\n%s", name.c_str(), err.c_str());
+ 			} else {
+ 				if (errMsg.size() > 4) {
+diff --git a/Sources/Draw/GLProgram.h b/Sources/Draw/GLProgram.h
+index 6e4f0f7..cde671a 100644
+--- a/Sources/Draw/GLProgram.h
++++ b/Sources/Draw/GLProgram.h
+@@ -20,6 +20,9 @@
+ 
+ #pragma once
+ 
++#include <string>
++#include <vector>
++
+ #include "IGLDevice.h"
+ 
+ namespace spades {
+@@ -31,6 +34,9 @@ namespace spades {
+ 			IGLDevice::UInteger handle;
+ 			bool linked;
+ 			std::string name;
++			std::vector<GLShader *> pending; // deferred shaders (OpenGL ES)
++			std::vector<GLShader *> merged;  // per-stage merged shaders owned by this program
++			void AttachMergedShaders();
+ 
+ 		public:
+ 			GLProgram(IGLDevice *, std::string name = "(unnamed)");
 diff --git a/Sources/Draw/GLProgramManager.cpp b/Sources/Draw/GLProgramManager.cpp
-index 692397e..c268876 100644
+index 692397e..0569938 100644
 --- a/Sources/Draw/GLProgramManager.cpp
 +++ b/Sources/Draw/GLProgramManager.cpp
-@@ -141,6 +141,58 @@ namespace spades {
+@@ -141,6 +141,59 @@ namespace spades {
  			return p;
  		}
  
@@ -143,7 +258,8 @@ index 692397e..c268876 100644
 +			                "#define texture2DLod textureLod\n"
 +			                "#define texture2DProj textureProj\n"
 +			                "#define texture3D texture\n"
-+			                "#define texture2DArray texture\n";
++			                "#define texture2DArray texture\n"
++			                "#define texture2DArrayLod textureLod\n";
 +			if (type == GLShader::VertexShader) {
 +				s += "#define attribute in\n"
 +				     "#define varying out\n";
@@ -180,7 +296,7 @@ index 692397e..c268876 100644
  		GLShader *GLProgramManager::CreateShader(const std::string &name) {
  			SPADES_MARK_FUNCTION();
  
-@@ -161,6 +213,11 @@ namespace spades {
+@@ -161,6 +214,11 @@ namespace spades {
  
  			std::string finalSource;
  
@@ -192,11 +308,263 @@ index 692397e..c268876 100644
  			if (settings.r_hdr) {
  				finalSource += "#define USE_HDR 1\n";
  				finalSource += "#define LINEAR_FRAMEBUFFER 1\n";
+@@ -180,8 +238,21 @@ namespace spades {
+ 				finalSource += "#define USE_SSAO 0\n";
+ 			}
+ 
++			std::string header = finalSource;
+ 			finalSource += text;
+ 
++			s->SetName(name);
++#ifdef __ANDROID__
++			if (type != GLShader::GeometryShader) {
++				// Compiled later, merged with the other files of the same stage (see
++				// GLProgram::AttachMergedShaders).
++				s->SetDeferredParts(header, text);
++				SPLog("Loaded GLSL shader '%s' (compiled at program link, merged per stage for "
++				      "OpenGL ES)",
++				      name.c_str());
++				return s;
++			}
++#endif
+ 			s->AddSource(finalSource);
+ 
+ 			Stopwatch sw;
+diff --git a/Sources/Draw/GLShader.cpp b/Sources/Draw/GLShader.cpp
+index c9ca725..b641ca4 100644
+--- a/Sources/Draw/GLShader.cpp
++++ b/Sources/Draw/GLShader.cpp
+@@ -19,6 +19,8 @@
+  */
+ 
+ #include <cstring>
++#include <set>
++#include <sstream>
+ 
+ #include "GLShader.h"
+ #include <Core/Debug.h>
+@@ -26,16 +28,16 @@
+ 
+ namespace spades {
+ 	namespace draw {
+-		GLShader::GLShader(IGLDevice *dev, Type type) : device(dev), compiled(false) {
++		GLShader::GLShader(IGLDevice *dev, Type t) : device(dev), compiled(false), type(t), deferred(false) {
+ 			SPADES_MARK_FUNCTION();
+ 
+-			switch (type) {
++			switch (t) {
+ 				case VertexShader: handle = device->CreateShader(IGLDevice::VertexShader); break;
+ 				case GeometryShader: handle = device->CreateShader(IGLDevice::GeometryShader); break;
+ 				case FragmentShader:
+ 					handle = device->CreateShader(IGLDevice::FragmentShader);
+ 					break;
+-				default: SPInvalidEnum("type", type);
++				default: SPInvalidEnum("type", t);
+ 			}
+ 		}
+ 		GLShader::~GLShader() {
+@@ -50,6 +52,120 @@ namespace spades {
+ 			sources.push_back(src);
+ 		}
+ 
++		// Logs everything needed to understand a shader compile failure: shader name(s), stage,
++		// GLSL version, the exact compiler output, the reported line numbers, the identifiers the
++		// compiler complains about, and the complete preprocessed source with line numbers.
++		void GLShader::ReportCompileFailure(const std::string &compilerLog) {
++			std::string full;
++			for (size_t i = 0; i < sources.size(); i++)
++				full += sources[i];
++
++			std::string version = "(none)";
++			size_t vp = full.find("#version");
++			if (vp != std::string::npos) {
++				size_t e = full.find('\n', vp);
++				version = full.substr(vp, e == std::string::npos ? std::string::npos : e - vp);
++			}
++			const char *typeName = type == VertexShader     ? "vertex"
++			                       : type == FragmentShader ? "fragment"
++			                                                : "geometry";
++			SPLog("SHADER COMPILE FAILED: name='%s' stage=%s glsl='%s'", debugName.c_str(),
++			      typeName, version.c_str());
++
++			std::set<int> badLines;
++			std::string symbols;
++			std::istringstream logs(compilerLog);
++			std::string line;
++			while (std::getline(logs, line)) {
++				if (line.empty())
++					continue;
++				SPLog("SHADER compiler output: %s", line.c_str());
++				// "0:110: ..." (Mali/Adreno) or "ERROR: 0:110: ..." (Mesa/ANGLE)
++				for (size_t p = 0; p + 2 < line.size(); p++) {
++					if (line[p] == '0' && line[p + 1] == ':' && (p == 0 || !isdigit((unsigned char)line[p - 1]))) {
++						size_t q = p + 2;
++						int n = 0;
++						bool any = false;
++						while (q < line.size() && isdigit((unsigned char)line[q])) {
++							n = n * 10 + (line[q] - '0');
++							q++;
++							any = true;
++						}
++						if (any && q < line.size() && line[q] == ':') {
++							badLines.insert(n);
++							break;
++						}
++					}
++				}
++				size_t a = line.find('\'');
++				while (a != std::string::npos) {
++					size_t b = line.find('\'', a + 1);
++					if (b == std::string::npos)
++						break;
++					if (!symbols.empty())
++						symbols += ", ";
++					symbols += line.substr(a + 1, b - a - 1);
++					a = line.find('\'', b + 1);
++				}
++			}
++			if (!symbols.empty())
++				SPLog("SHADER identifiers named by the compiler: %s", symbols.c_str());
++
++			std::istringstream src(full);
++			int no = 0;
++			SPLog("SHADER preprocessed source follows ('>>' marks lines the compiler reported):");
++			while (std::getline(src, line)) {
++				no++;
++				if (!line.empty() && line[line.size() - 1] == '\r')
++					line.erase(line.size() - 1);
++				SPLog("%5d %s| %s", no, badLines.count(no) ? ">>" : "  ", line.c_str());
++				if (no >= 4000)
++					break;
++			}
++		}
++
++		std::string GLShader::MergeBodies(const std::vector<std::string> &bodies) {
++			std::set<std::string> seen;
++			std::string out;
++			for (size_t b = 0; b < bodies.size(); b++) {
++				if (b)
++					out += "\n";
++				const std::string &text = bodies[b];
++				size_t pos = 0;
++				while (pos <= text.size()) {
++					size_t eol = text.find('\n', pos);
++					bool last = eol == std::string::npos;
++					if (last)
++						eol = text.size();
++					std::string line = text.substr(pos, eol - pos);
++
++					std::string norm;
++					{
++						std::istringstream ss(line);
++						std::string w;
++						while (ss >> w) {
++							if (!norm.empty())
++								norm += ' ';
++							norm += w;
++						}
++					}
++					bool dup = false;
++					if (!norm.empty() && norm[norm.size() - 1] == ';' &&
++					    norm.find('(') == std::string::npos) {
++						std::string first = norm.substr(0, norm.find(' '));
++						if (first == "uniform" || first == "varying" || first == "attribute")
++							dup = !seen.insert(norm).second;
++					}
++					if (!dup)
++						out += line;
++					if (!last)
++						out += '\n';
++					pos = eol + 1;
++				}
++			}
++			return out;
++		}
++
+ 		void GLShader::Compile() {
+ 			SPADES_MARK_FUNCTION();
+ 
+@@ -76,15 +192,13 @@ namespace spades {
+ 				                         &outLen, errMsg.data());
+ 				errMsg[outLen] = 0;
+ 
+-				std::string src;
+-				for (size_t i = 0; i < sources.size(); i++) {
+-					src += sources[i];
+-				}
+-
+-				std::string err = errMsg.data();
+-				SPRaise("Error while compiling a shader:\n\n%s\n\n"
+-				        "Shader source:\n\n%s\n",
+-				        errMsg.data(), src.substr(0, 500).c_str());
++				ReportCompileFailure(errMsg.data());
++				const char *typeName = type == VertexShader     ? "vertex"
++				                       : type == FragmentShader ? "fragment"
++				                                                : "geometry";
++				SPRaise("Error while compiling a shader (%s, %s shader):\n\n%s\n\n"
++				        "The complete preprocessed source is in SystemMessages.log.",
++				        debugName.c_str(), typeName, errMsg.data());
+ 			}
+ 
+ 			compiled = true;
+diff --git a/Sources/Draw/GLShader.h b/Sources/Draw/GLShader.h
+index 9bec44c..15d6367 100644
+--- a/Sources/Draw/GLShader.h
++++ b/Sources/Draw/GLShader.h
+@@ -35,11 +35,40 @@ namespace spades {
+ 		public:
+ 			enum Type { VertexShader, FragmentShader, GeometryShader };
+ 
++		private:
++			Type type;
++			std::string debugName;
++			// OpenGL ES cannot link several shader objects of one stage, so on Android the
++			// files of a stage are merged into one shader when the program is linked. A
++			// deferred shader only keeps its parts (header + body) and is never compiled alone.
++			bool deferred;
++			std::string header;
++			std::string body;
++			void ReportCompileFailure(const std::string &compilerLog);
++
++		public:
++
+ 			GLShader(IGLDevice *, Type);
+ 			~GLShader();
+ 
+ 			void AddSource(const std::string &);
+ 
++			void SetName(const std::string &n) { debugName = n; }
++			const std::string &GetName() const { return debugName; }
++			Type GetType() const { return type; }
++			void SetDeferredParts(const std::string &h, const std::string &b) {
++				header = h;
++				body = b;
++				deferred = true;
++			}
++			bool IsDeferred() const { return deferred; }
++			const std::string &GetHeader() const { return header; }
++			const std::string &GetBody() const { return body; }
++
++			// Concatenates shader files of one stage; repeated identical global
++			// uniform/varying/attribute declarations are blanked (line numbers stay stable).
++			static std::string MergeBodies(const std::vector<std::string> &bodies);
++
+ 			void Compile();
+ 			IGLDevice::UInteger GetHandle() const { return handle; }
+ 
 diff --git a/Sources/Gui/Main.cpp b/Sources/Gui/Main.cpp
-index a129570..4f2e5b8 100644
+index a129570..888e560 100644
 --- a/Sources/Gui/Main.cpp
 +++ b/Sources/Gui/Main.cpp
-@@ -365,6 +365,19 @@ int main(int argc, char **argv) {
+@@ -18,6 +18,7 @@
+ 
+  */
+ 
++#include <cstdio>
+ #include <algorithm> //std::sort
+ #include <memory>
+ #include <regex>
+@@ -365,6 +366,19 @@ int main(int argc, char **argv) {
  			setIcon(hCon);
  		}
  
@@ -216,7 +584,7 @@ index a129570..4f2e5b8 100644
  #elif defined(__APPLE__)
  		std::string home = getenv("HOME");
  		spades::FileManager::AddFileSystem(new spades::DirectoryFileSystem("./Resources", false));
-@@ -599,7 +612,12 @@ int main(int argc, char **argv) {
+@@ -599,7 +613,12 @@ int main(int argc, char **argv) {
  
  		// everything is now ready!
  		if (!g_autoconnect) {
@@ -229,6 +597,63 @@ index a129570..4f2e5b8 100644
  				splashWindow.reset();
  
  				SPLog("Starting main screen");
+@@ -636,6 +655,22 @@ int main(int argc, char **argv) {
+ 
+ 		SPLog("[!] Terminating due to the fatal error: %s", ex.what());
+ 
++#ifdef __ANDROID__
++		// On Android the Kotlin launcher shows the fatal-error screen (Exit / View Diagnostics /
++		// Export report). Leave a marker for it and let SDL_main return, which makes SDLActivity
++		// finish GameActivity. The log itself is already flushed line by line.
++		try {
++			std::string marker = spades::g_userResourceDirectory + "/fatal.txt";
++			FILE *f = fopen(marker.c_str(), "wb");
++			if (f) {
++				fputs(ex.what(), f);
++				fputc('\n', f);
++				fclose(f);
++			}
++		} catch (...) {
++		}
++		return 1;
++#endif
+ 		SDL_InitSubSystem(SDL_INIT_VIDEO);
+ 		if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
+ 		                             _Tr("Main", "OpenSpades Fatal Error").c_str(), msg.c_str(),
+diff --git a/Sources/Gui/Runner.cpp b/Sources/Gui/Runner.cpp
+index 4254724..6ee450b 100644
+--- a/Sources/Gui/Runner.cpp
++++ b/Sources/Gui/Runner.cpp
+@@ -19,6 +19,8 @@
+  */
+ 
+ #include "Runner.h"
++#include "Main.h"
++#include <cstdio>
+ #include "SDLRunner.h"
+ #include "View.h"
+ #include <Core/Exception.h>
+@@ -57,6 +59,20 @@ namespace spades {
+ 				                  "working:\n\n{0}\n\nSee SystemMessages.log for more details.",
+ 				          msg);
+ 
++#ifdef __ANDROID__
++				// The Kotlin launcher shows the fatal-error screen (Exit / View Diagnostics /
++				// Export). Leave a marker and return so SDL_main ends and GameActivity finishes.
++				{
++					std::string marker = g_userResourceDirectory + "/fatal.txt";
++					FILE *f = fopen(marker.c_str(), "wb");
++					if (f) {
++						fputs(err.c_str(), f);
++						fputc('\n', f);
++						fclose(f);
++					}
++				}
++				return;
++#endif
+ 				SDL_InitSubSystem(SDL_INIT_VIDEO);
+ 				if (SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
+ 				                             _Tr("Main", "OpenSpades Fatal Error").c_str(),
 diff --git a/Sources/Gui/SDLGLDevice.cpp b/Sources/Gui/SDLGLDevice.cpp
 index 66c7686..7bbdb7c 100644
 --- a/Sources/Gui/SDLGLDevice.cpp

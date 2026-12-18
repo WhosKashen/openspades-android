@@ -14,3 +14,8 @@
 - ES gaps: no conditional render, no geometry shaders, timer queries 32-bit, multisample/sRGB enables are no-ops.
 - OpenAL Soft on Android (OpenSL backend), curl HTTP-only, game-data import untested on a device.
 - No performance numbers, no gameplay tests.
+
+## Round 6
+- Shader fix: OpenGL ES cannot link several shader objects per stage, so all files of a stage in a `.program` are merged into one object (duplicate global declarations removed, `texture2DArrayLod` defined in the ES prelude). Offline-validated with glslang (166/166 variants); NOT yet run on the Mali compiler.
+- Shader failures now log name/stage/GLSL version/compiler output/line numbers/identifiers/numbered source (`SHADER COMPILE FAILED`); the report ZIP has `shader-failures.txt`.
+- Fatal error screen: native code writes `UserResources/fatal.txt` and returns; the launcher shows Exit to Android Launcher / View Diagnostics / Export Diagnostic Report. Launcher has an Exit button. Untested on a device (no Kotlin compiler in the build sandbox).
