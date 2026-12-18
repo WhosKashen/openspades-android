@@ -44,4 +44,7 @@ print("patched scriptstdstring.cpp locale block")
 PY
 sed -i -f patches/angelscript-scriptbuilder-virtual.sed "$AS_DST/addons/scriptbuilder.h"
 grep -q "virtual int LoadScriptSection" "$AS_DST/addons/scriptbuilder.h" || { echo "scriptbuilder patch failed"; exit 1; }
+# Restore the 2.31 rule "a class member that is not a funcdef/opCall object does not hide a type"
+python3 patches/angelscript-type-over-property.py "$AS_DST/source/as_compiler.cpp"
+grep -q "OpenSpades patch: restore AngelScript 2.31 behaviour" "$AS_DST/source/as_compiler.cpp" || { echo "as_compiler patch failed"; exit 1; }
 echo "AngelScript: $(grep -o 'ANGELSCRIPT_VERSION_STRING *"[^"]*"' "$AS_DST/include/angelscript.h")"

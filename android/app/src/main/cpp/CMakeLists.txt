@@ -105,6 +105,9 @@ add_library(angelscript STATIC ${AS_CORE} ${AS_ADDONS}
   ${OSSRC}/AngelScript/source/as_callfunc_arm64_gcc.S)
 target_include_directories(angelscript PUBLIC ${OSSRC}/AngelScript/include ${OSSRC}/AngelScript/addons)
 target_compile_options(angelscript PRIVATE -w -O2 -fPIC)
+# AngelScript >= 2.33 add-ons only register get_length/set_length (what OpenSpades' scripts use as
+# 'str.length' / 'arr.length') when AS_USE_ACCESSORS=1. Define it for the library and its users.
+target_compile_definitions(angelscript PUBLIC AS_USE_ACCESSORS=1)
 # NOTE: AS_MAX_PORTABILITY must NOT be defined: OpenSpades binds natively (asCALL_CDECL/THISCALL).
 
 # ------------------------------------------------------------------ OpenSpades engine
