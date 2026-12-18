@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
 
 /**
  * Dark launcher. Game data is NOT bundled (the Nonfree pak is not redistributable): the user imports
- * their own legally obtained OpenSpades-0.1.3-Windows.zip; we copy only Resources/*.pak + PackageInfo.json.
+ * their own legally obtained OpenSpades-0.1.3-Windows.zip; we copy only the .pak files and PackageInfo.json from its Resources folder.
  */
 class LauncherActivity : Activity() {
     private lateinit var status: TextView
@@ -89,7 +89,7 @@ class LauncherActivity : Activity() {
         }
     }
 
-    /** Copies Resources/*.pak and Resources/PackageInfo.json from the zip (any folder depth). */
+    /** Copies the .pak files and PackageInfo.json from the zip's Resources folder (any folder depth). */
     private fun importZip(uri: Uri): String {
         resDir.mkdirs()
         var n = 0
