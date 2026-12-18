@@ -47,11 +47,12 @@ class LauncherActivity : Activity() {
         root.addView(button("Import game data (.zip)") { pickZip() })
         play = button("Play") { startActivity(Intent(this, GameActivity::class.java)) }
         root.addView(play)
+        root.addView(button("Diagnostics") { showDiagnostics() })
         root.addView(button("Share logs / diagnostics") { shareLogs() })
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0f1115")); addView(root) })
     }
 
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() { super.onResume(); archiveLog(); refresh() }
 
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#2a6df4"))
@@ -108,6 +109,144 @@ class LauncherActivity : Activity() {
             }
         }
         return if (n == 0) "No Resources/*.pak found in that zip" else "Imported $n files"
+    }
+
+    private val reportsDir get() = File(userDir, "reports")
+
+    // Keeps a copy of each run's log (the game rewrites SystemMessages.log on every start) so
+    // earlier startup failures can still be inspected. The newest 10 are kept.
+    private fun archiveLog() {
+        try {
+            val log = File(userDir, "SystemMessages.log")
+            if (!log.exists() || log.length() == 0L) return
+            val prefs = getSharedPreferences("diag", MODE_PRIVATE)
+            val stamp = log.lastModified()
+            if (prefs.getLong("archived", 0L) == stamp) return
+            reportsDir.mkdirs()
+            log.copyTo(File(reportsDir, "SystemMessages-" + stamp + ".log"), true)
+            prefs.edit().putLong("archived", stamp).apply()
+            val all = reportsDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+            if (all.size > 10) for (f in all.take(all.size - 10)) f.delete()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun latestError(): String {
+        val log = File(userDir, "SystemMessages.log")
+        if (!log.exists()) return "(no log yet)"
+        val lines = log.readLines()
+        val fatal = lines.indexOfLast { it.contains("Terminating due to the fatal error") }
+        if (fatal >= 0) return lines.subList(fatal, minOf(lines.size, fatal + 8)).joinToString("\n")
+        val re = Regex("(ERR|Error|error|FATAL|Fatal|FAILED|GL ERROR)")
+        return lines.lastOrNull { re.containsMatchIn(it) } ?: "(no error line in the latest log)"
+    }
+
+    private fun diagnosticsSummary(): String {
+        val sb = StringBuilder()
+        try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            sb.append("APK installed/updated: ").append(java.util.Date(pi.lastUpdateTime).toString()).append("\n")
+        } catch (e: Exception) {
+        }
+        sb.append("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})\n")
+        sb.append("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}\n")
+        sb.append("ABI: ${android.os.Build.SUPPORTED_ABIS.joinToString()}\n")
+        val log = File(userDir, "SystemMessages.log")
+        sb.append("Log size: ").append(if (log.exists()) log.length() else 0L).append(" bytes\n")
+        val archived = reportsDir.listFiles()?.size ?: 0
+        sb.append("Archived earlier runs: ").append(archived).append("\n\n")
+        if (log.exists()) {
+            val lines = log.readLines()
+            val gpu = Regex("\\[SDLGLDevice\\.cpp:\\d+\\] (Vendor|Name|Version|Shading Language Version):")
+            sb.append("GPU / OpenGL:\n")
+            for (l in lines.filter { gpu.containsMatchIn(it) }.take(4)) sb.append("  ").append(l).append("\n")
+            val progress = Regex("(Starting|Initializ|Loading|Creating|Registering|Building|allocated|Created|compiled|linked)")
+            val last = lines.lastOrNull { progress.containsMatchIn(it) }
+            sb.append("\nLast progress line:\n  ").append(last ?: "(none)").append("\n")
+            sb.append("Last log line:\n  ").append(lines.lastOrNull { it.isNotBlank() } ?: "(none)").append("\n")
+            val glErrs = lines.count { it.contains("GL ERROR") }
+            sb.append("GL error lines logged: ").append(glErrs).append("\n")
+        }
+        sb.append("\nLatest error:\n").append(latestError()).append("\n")
+        sb.append("\nPrevious process exit info:\n").append(exitReasons())
+        return sb.toString()
+    }
+
+    private fun showDiagnostics() {
+        archiveLog()
+        val tv = TextView(this).apply {
+            text = diagnosticsSummary()
+            setTextIsSelectable(true)
+            setPadding(40, 24, 40, 24)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+        }
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Diagnostics")
+            .setView(sv)
+            .setPositiveButton("Export report (ZIP)") { _, _ -> exportReportZip() }
+            .setNeutralButton("Copy latest error") { _, _ -> copyLatestError() }
+            .setNegativeButton("Clear old reports") { _, _ -> clearReports() }
+            .show()
+    }
+
+    private fun copyLatestError() {
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("OpenSpades error", latestError()))
+        Toast.makeText(this, "Latest error copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun clearReports() {
+        reportsDir.listFiles()?.forEach { it.delete() }
+        getSharedPreferences("diag", MODE_PRIVATE).edit().remove("archived").apply()
+        Toast.makeText(this, "Old reports cleared", Toast.LENGTH_SHORT).show()
+    }
+
+    // Writes a ZIP with everything needed to diagnose a problem into Downloads (no ADB / root).
+    private fun exportReportZip() {
+        try {
+            archiveLog()
+            val name = "OpenSpades-report-" + (System.currentTimeMillis() / 1000) + ".zip"
+            val out: java.io.OutputStream
+            val where: String
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues()
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw java.io.IOException("could not create file in Downloads")
+                out = contentResolver.openOutputStream(uri) ?: throw java.io.IOException("could not open output")
+                where = "Downloads/" + name
+            } else {
+                val f = File(getExternalFilesDir(null), name)
+                out = f.outputStream()
+                where = f.absolutePath
+            }
+            val log = File(userDir, "SystemMessages.log")
+            val logLines = if (log.exists()) log.readLines() else emptyList<String>()
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                fun add(entry: String, bytes: ByteArray) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(entry))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+                val sb = StringBuilder()
+                sb.append(diagnosticsSummary()).append("\n== crash-related logcat ==\n").append(crashLogcat())
+                add("report.txt", sb.toString().toByteArray())
+                if (log.exists()) add("SystemMessages.log", log.readBytes())
+                val stage = Regex("(Starting|Initializ|Loading|Creating|Registering|Building|starting|allocated|Created|compiled|linked|Terminating)")
+                add("startup-stages.txt", logLines.filter { stage.containsMatchIn(it) }.joinToString("\n").toByteArray())
+                val gl = Regex("(SDLGLDevice|GL ERROR|TexImage|GLRenderer|GLProgram|Shader|shader)")
+                add("opengl.txt", logLines.filter { gl.containsMatchIn(it) }.joinToString("\n").toByteArray())
+                reportsDir.listFiles()?.sortedBy { it.name }?.forEach { add("earlier-runs/" + it.name, it.readBytes()) }
+            }
+            Toast.makeText(this, "Saved to " + where, Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Export failed: " + e.toString(), Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun printableRuns(b: ByteArray, minLen: Int): List<String> {

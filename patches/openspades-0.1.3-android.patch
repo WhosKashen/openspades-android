@@ -39,6 +39,49 @@ index a0279d5..9cf8d02 100644
  #else
  		std::string name = "/MumbleLink." + std::to_string(getuid());
  
+diff --git a/Sources/Core/Debug.cpp b/Sources/Core/Debug.cpp
+index 7798e61..23474df 100644
+--- a/Sources/Core/Debug.cpp
++++ b/Sources/Core/Debug.cpp
+@@ -18,8 +18,12 @@
+ 
+  */
+ 
++#include <chrono>
+ #include <cstdarg>
+ #include <ctime>
++#if defined(__ANDROID__)
++#include <android/log.h>
++#endif
+ #include <map>
+ #include <string>
+ 
+@@ -182,10 +186,25 @@ namespace spades {
+ 
+ 		// lm: using \r\n instead of \n so that some shitty windows editors (notepad f.e.) can parse
+ 		// this file aswell (all decent editors should ignore it anyway)
++#if defined(__ANDROID__)
++		// Android: add milliseconds since the first log line (to measure how long each startup
++		// stage takes) and mirror the line to logcat (stdout is not visible on Android).
++		static const std::chrono::steady_clock::time_point logStart =
++		  std::chrono::steady_clock::now();
++		long long upMs = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
++		                   std::chrono::steady_clock::now() - logStart)
++		                   .count();
++		snprintf(buf, sizeof(buf), "%04d/%02d/%02d %02d:%02d:%02d +%lldms [%s:%d] %s\r\n",
++		         tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
++		         upMs, fn.c_str(), line, str.c_str());
++		buf[sizeof(buf) - 1] = 0;
++		__android_log_write(ANDROID_LOG_INFO, "openspades", buf);
++#else
+ 		snprintf(buf, sizeof(buf), "%04d/%02d/%02d %02d:%02d:%02d [%s:%d] %s\r\n", tm.tm_year + 1900,
+ 		        tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, fn.c_str(), line,
+ 		        str.c_str());
+ 		buf[sizeof(buf) - 1] = 0;
++#endif
+ 
+ 		std::string outStr = EscapeControlCharacters(buf);
+ 
 diff --git a/Sources/Core/DynamicLibrary.cpp b/Sources/Core/DynamicLibrary.cpp
 index cb02ec1..1df692d 100644
 --- a/Sources/Core/DynamicLibrary.cpp
@@ -187,10 +230,20 @@ index a129570..4f2e5b8 100644
  
  				SPLog("Starting main screen");
 diff --git a/Sources/Gui/SDLGLDevice.cpp b/Sources/Gui/SDLGLDevice.cpp
-index 66c7686..567b5bd 100644
+index 66c7686..7bbdb7c 100644
 --- a/Sources/Gui/SDLGLDevice.cpp
 +++ b/Sources/Gui/SDLGLDevice.cpp
-@@ -28,7 +28,8 @@
+@@ -19,6 +19,9 @@
+  */
+ 
+ #include <Imports/OpenGL.h>
++#include <cstdint>
++#include <cstring>
++#include <vector>
+ #include <Imports/SDL.h>
+ 
+ #include "SDLGLDevice.h"
+@@ -28,7 +31,8 @@
  
  using namespace spades::draw;
  
@@ -200,7 +253,149 @@ index 66c7686..567b5bd 100644
  #define GLEW 1
  #endif
  
-@@ -131,7 +132,7 @@ namespace spades {
+@@ -37,6 +41,9 @@ using namespace spades::draw;
+ #endif
+ 
+ DEFINE_SPADES_SETTING(r_ignoreGLErrors, "1");
++// Android bring-up: log every GL error with the name of the call that raised it, even while
++// r_ignoreGLErrors is on (it only logs; it does not raise). Costs one glGetError per call.
++DEFINE_SPADES_SETTING(r_logGLErrors, "1");
+ 
+ static uint32_t vertCount = 0;
+ static uint32_t drawOps = 0;
+@@ -45,6 +52,20 @@ static uint32_t drawOps = 0;
+ namespace spades {
+ 	namespace gui {
+ 
++#if defined(__ANDROID__)
++#define CheckError()                                                                               \
++	do {                                                                                           \
++		if (r_logGLErrors || !r_ignoreGLErrors) {                                                  \
++			GLenum err = glGetError();                                                             \
++			if (err != GL_NO_ERROR) {                                                              \
++				if (r_ignoreGLErrors)                                                              \
++					LogIgnoredGLError(err, __LINE__, __PRETTY_FUNCTION__);                         \
++				else                                                                               \
++					ReportError(err, __LINE__, __PRETTY_FUNCTION__);                               \
++			}                                                                                      \
++		}                                                                                          \
++	} while (0)
++#else
+ #define CheckError()                                                                               \
+ 	do {                                                                                           \
+ 		GLenum err;                                                                                \
+@@ -54,6 +75,7 @@ namespace spades {
+ 				ReportError(err, __LINE__, __PRETTY_FUNCTION__);                                   \
+ 		}                                                                                          \
+ 	} while (0)
++#endif
+ 
+ #define CheckErrorAlways()                                                                         \
+ 	do {                                                                                           \
+@@ -114,6 +136,102 @@ namespace spades {
+ 				SPRaise("GL error %s in %s at %s:%d", msg.c_str(), func, __FILE__, line);
+ 			}
+ 		}
++#if defined(__ANDROID__)
++		static int androidLoggedGLErrors = 0;
++
++		// Logs a GL error with the call that raised it (does not raise).
++		static void LogIgnoredGLError(GLenum err, int line, const char *func) {
++			std::string msg = ErrorToString(err);
++			GLenum e2;
++			int guard = 0;
++			while ((e2 = glGetError()) != GL_NO_ERROR && guard++ < 16) {
++				msg += ", ";
++				msg += ErrorToString(e2);
++			}
++			if (androidLoggedGLErrors < 200) {
++				SPLog("GL ERROR (logged, r_ignoreGLErrors is on): %s in %s (SDLGLDevice.cpp:%d)",
++				      msg.c_str(), func, line);
++				if (++androidLoggedGLErrors == 200)
++					SPLog("GL ERROR log limit reached; further GL errors are not logged");
++			}
++		}
++
++		// An error that is already pending when we are about to run a call that always checks
++		// was raised by an EARLIER call. Log it so it is not wrongly blamed on this call.
++		static void LogStaleGLErrors(const char *before) {
++			GLenum e;
++			int guard = 0;
++			while ((e = glGetError()) != GL_NO_ERROR && guard++ < 16) {
++				if (androidLoggedGLErrors < 200) {
++					SPLog("GL ERROR pending before %s (raised by an earlier GL call): %s", before,
++					      ErrorToString(e).c_str());
++					androidLoggedGLErrors++;
++				}
++			}
++		}
++
++		// ---- OpenGL ES 3.x texture upload compatibility ---------------------------------
++		// ES 3.x only allows the (internalformat, format, type) combinations of its spec
++		// table, and checks them even when no pixel data is supplied.
++
++		// For an allocation without data, format/type do not affect the stored texels, so
++		// the combination that is valid for the internal format is used.
++		static void EsCanonicalAllocFormat(GLenum internalFmt, GLenum &format, GLenum &type) {
++			switch (internalFmt) {
++				case GL_R8: format = GL_RED; type = GL_UNSIGNED_BYTE; break;
++				case GL_RG8: format = GL_RG; type = GL_UNSIGNED_BYTE; break;
++				case GL_RGB8:
++				case GL_SRGB8: format = GL_RGB; type = GL_UNSIGNED_BYTE; break;
++				case GL_RGBA8:
++				case GL_SRGB8_ALPHA8:
++				case GL_RGB5_A1: format = GL_RGBA; type = GL_UNSIGNED_BYTE; break;
++				case GL_RGB565: format = GL_RGB; type = GL_UNSIGNED_SHORT_5_6_5; break;
++				case GL_RGB10_A2: format = GL_RGBA; type = GL_UNSIGNED_INT_2_10_10_10_REV; break;
++				case GL_R16F: format = GL_RED; type = GL_HALF_FLOAT; break;
++				case GL_RG16F: format = GL_RG; type = GL_HALF_FLOAT; break;
++				case GL_RGB16F: format = GL_RGB; type = GL_HALF_FLOAT; break;
++				case GL_RGBA16F: format = GL_RGBA; type = GL_HALF_FLOAT; break;
++				case GL_R32F: format = GL_RED; type = GL_FLOAT; break;
++				case GL_RG32F: format = GL_RG; type = GL_FLOAT; break;
++				case GL_RGB32F: format = GL_RGB; type = GL_FLOAT; break;
++				case GL_RGBA32F: format = GL_RGBA; type = GL_FLOAT; break;
++				case GL_DEPTH_COMPONENT16: format = GL_DEPTH_COMPONENT; type = GL_UNSIGNED_SHORT; break;
++				case GL_DEPTH_COMPONENT24: format = GL_DEPTH_COMPONENT; type = GL_UNSIGNED_INT; break;
++				case GL_DEPTH_COMPONENT32F: format = GL_DEPTH_COMPONENT; type = GL_FLOAT; break;
++				case GL_DEPTH24_STENCIL8: format = GL_DEPTH_STENCIL; type = GL_UNSIGNED_INT_24_8; break;
++				default: break;
++			}
++		}
++
++		// BGRA is not a valid pixel format for ES 3.x sized internal formats. Convert the
++		// pixels to RGBA on the CPU (bit-exact: the texel values stay identical).
++		static const void *EsConvertBGRA(GLenum &format, GLenum type, const void *data,
++		                                 size_t texels, std::vector<uint32_t> &tmp) {
++			if (format != GL_BGRA)
++				return data;
++			format = GL_RGBA;
++			if (!data)
++				return data;
++			if (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_INT_2_10_10_10_REV)
++				return data;
++			tmp.resize(texels);
++			memcpy(tmp.data(), data, texels * 4);
++			if (type == GL_UNSIGNED_BYTE) {
++				// bytes B,G,R,A -> R,G,B,A (little endian word: swap bits 0-7 and 16-23)
++				for (size_t i = 0; i < texels; i++) {
++					uint32_t v = tmp[i];
++					tmp[i] = (v & 0xFF00FF00u) | ((v & 0xFFu) << 16) | ((v >> 16) & 0xFFu);
++				}
++			} else {
++				// _REV packing: first component in the lowest bits. B(0-9) <-> R(20-29)
++				for (size_t i = 0; i < texels; i++) {
++					uint32_t v = tmp[i];
++					tmp[i] = (v & 0xC00FFC00u) | ((v & 0x3FFu) << 20) | ((v >> 20) & 0x3FFu);
++				}
++			}
++			return tmp.data();
++		}
++#endif
+ #ifdef GLEW
+ 		static void ReportMissingFunc(const char *func) { SPRaise("GL function %s missing", func); }
+ #endif
+@@ -131,7 +249,7 @@ namespace spades {
  
  			SDL_GL_MakeCurrent(window, context);
  
@@ -209,7 +404,7 @@ index 66c7686..567b5bd 100644
  			GLenum err = glewInit();
  			if (GLEW_OK != err) {
  				SPRaise("GLEW error: %s", glewGetErrorString(err));
-@@ -297,8 +298,16 @@ namespace spades {
+@@ -297,8 +415,16 @@ namespace spades {
  				case CullFace: type = GL_CULL_FACE; break;
  				case Blend: type = GL_BLEND; break;
  				case Texture2D: type = GL_TEXTURE_2D; break;
@@ -226,7 +421,127 @@ index 66c7686..567b5bd 100644
  				default: SPInvalidEnum("state", state);
  			}
  			if (b)
-@@ -1191,8 +1200,12 @@ namespace spades {
+@@ -867,6 +993,38 @@ namespace spades {
+ 		void SDLGLDevice::TexImage2D(Enum target, Integer level, Enum intFmt, Sizei width,
+ 		                             Sizei height, Integer border, Enum format, Enum type,
+ 		                             const void *data) {
++#if defined(__ANDROID__)
++			{
++				GLenum glTarget = parseTextureTarget(target);
++				GLenum glInt = parseTextureInternalFormat(intFmt);
++				GLenum glFmt = parseTextureFormat(format);
++				GLenum glType = parseType(type);
++				std::vector<uint32_t> tmp;
++				const void *upload = data;
++				if (data)
++					upload = EsConvertBGRA(glFmt, glType, data, (size_t)width * height, tmp);
++				else {
++					if (glFmt == GL_BGRA)
++						glFmt = GL_RGBA;
++					EsCanonicalAllocFormat(glInt, glFmt, glType);
++				}
++				LogStaleGLErrors("TexImage2D");
++				glTexImage2D(glTarget, level, glInt, width, height, border, glFmt, glType, upload);
++				GLenum err = glGetError();
++				if (err != GL_NO_ERROR) {
++					SPLog("TexImage2D FAILED: target=0x%04x level=%d internalformat=0x%04x "
++					      "size=%dx%d border=%d format=0x%04x type=0x%04x data=%s error=%s",
++					      (unsigned)glTarget, (int)level, (unsigned)glInt, (int)width, (int)height,
++					      (int)border, (unsigned)glFmt, (unsigned)glType,
++					      data ? "yes" : "NULL", ErrorToString(err).c_str());
++					SPRaise("GL error %s in TexImage2D(internalformat=0x%04x, %dx%d, "
++					        "format=0x%04x, type=0x%04x)",
++					        ErrorToString(err).c_str(), (unsigned)glInt, (int)width, (int)height,
++					        (unsigned)glFmt, (unsigned)glType);
++				}
++				return;
++			}
++#endif
+ 			CheckExistence(glTexImage2D);
+ 			glTexImage2D(parseTextureTarget(target), level, parseTextureInternalFormat(intFmt),
+ 			             width, height, border, parseTextureFormat(format), parseType(type), data);
+@@ -876,6 +1034,40 @@ namespace spades {
+ 		void SDLGLDevice::TexImage3D(Enum target, Integer level, Enum intFmt, Sizei width,
+ 		                             Sizei height, Sizei depth, Integer border, Enum format,
+ 		                             Enum type, const void *data) {
++#if defined(__ANDROID__)
++			{
++				GLenum glTarget = parseTextureTarget(target);
++				GLenum glInt = parseTextureInternalFormat(intFmt);
++				GLenum glFmt = parseTextureFormat(format);
++				GLenum glType = parseType(type);
++				std::vector<uint32_t> tmp;
++				const void *upload = data;
++				if (data)
++					upload = EsConvertBGRA(glFmt, glType, data,
++					                       (size_t)width * height * depth, tmp);
++				else {
++					if (glFmt == GL_BGRA)
++						glFmt = GL_RGBA;
++					EsCanonicalAllocFormat(glInt, glFmt, glType);
++				}
++				LogStaleGLErrors("TexImage3D");
++				glTexImage3D(glTarget, level, glInt, width, height, depth, border, glFmt, glType,
++				             upload);
++				GLenum err = glGetError();
++				if (err != GL_NO_ERROR) {
++					SPLog("TexImage3D FAILED: target=0x%04x level=%d internalformat=0x%04x "
++					      "size=%dx%dx%d border=%d format=0x%04x type=0x%04x data=%s error=%s",
++					      (unsigned)glTarget, (int)level, (unsigned)glInt, (int)width, (int)height,
++					      (int)depth, (int)border, (unsigned)glFmt, (unsigned)glType,
++					      data ? "yes" : "NULL", ErrorToString(err).c_str());
++					SPRaise("GL error %s in TexImage3D(internalformat=0x%04x, %dx%dx%d, "
++					        "format=0x%04x, type=0x%04x)",
++					        ErrorToString(err).c_str(), (unsigned)glInt, (int)width, (int)height,
++					        (int)depth, (unsigned)glFmt, (unsigned)glType);
++				}
++				return;
++			}
++#endif
+ #if GLEW
+ 			if (glTexImage3D)
+ 				glTexImage3D(parseTextureTarget(target), level, parseTextureInternalFormat(intFmt),
+@@ -899,6 +1091,19 @@ namespace spades {
+ 		void SDLGLDevice::TexSubImage2D(Enum target, Integer level, Integer x, Integer y,
+ 		                                Sizei width, Sizei height, Enum format, Enum type,
+ 		                                const void *data) {
++#if defined(__ANDROID__)
++			{
++				GLenum glFmt = parseTextureFormat(format);
++				GLenum glType = parseType(type);
++				std::vector<uint32_t> tmp;
++				const void *upload =
++				  EsConvertBGRA(glFmt, glType, data, (size_t)width * height, tmp);
++				glTexSubImage2D(parseTextureTarget(target), level, x, y, width, height, glFmt,
++				                glType, upload);
++				CheckError();
++				return;
++			}
++#endif
+ 			CheckExistence(glTexSubImage2D);
+ 			glTexSubImage2D(parseTextureTarget(target), level, x, y, width, height,
+ 			                parseTextureFormat(format), parseType(type), data);
+@@ -908,6 +1113,19 @@ namespace spades {
+ 		void SDLGLDevice::TexSubImage3D(Enum target, Integer level, Integer x, Integer y, Integer z,
+ 		                                Sizei width, Sizei height, Sizei depth, Enum format,
+ 		                                Enum type, const void *data) {
++#if defined(__ANDROID__)
++			{
++				GLenum glFmt = parseTextureFormat(format);
++				GLenum glType = parseType(type);
++				std::vector<uint32_t> tmp;
++				const void *upload =
++				  EsConvertBGRA(glFmt, glType, data, (size_t)width * height * depth, tmp);
++				glTexSubImage3D(parseTextureTarget(target), level, x, y, z, width, height, depth,
++				                glFmt, glType, upload);
++				CheckError();
++				return;
++			}
++#endif
+ #if GLEW
+ 			if (glTexSubImage3D)
+ 				glTexSubImage3D(parseTextureTarget(target), level, x, y, z, width, height, depth,
+@@ -1191,8 +1409,12 @@ namespace spades {
  		}
  
  		void SDLGLDevice::VertexAttribDivisor(UInteger index, UInteger divisor) {
@@ -239,7 +554,7 @@ index 66c7686..567b5bd 100644
  			CheckError();
  		}
  
-@@ -1331,7 +1344,13 @@ namespace spades {
+@@ -1331,7 +1553,13 @@ namespace spades {
  					ret = glCreateShader(GL_FRAGMENT_SHADER);
  					break;
  				case draw::IGLDevice::VertexShader: ret = glCreateShader(GL_VERTEX_SHADER); break;
@@ -253,7 +568,7 @@ index 66c7686..567b5bd 100644
  				default: SPInvalidEnum("type", type);
  			}
  #endif
-@@ -1866,11 +1885,15 @@ namespace spades {
+@@ -1866,11 +2094,15 @@ namespace spades {
  				case GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT: return FramebufferIncompleteAttachment;
  				case GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT:
  					return FramebufferIncompleteMissingAttachment;
