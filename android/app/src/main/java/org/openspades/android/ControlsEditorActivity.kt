@@ -199,7 +199,7 @@ class ControlsEditorActivity : Activity() {
         slider("Camera sensitivity (vertical)", 0.2f, 5f, { layout.sensY }, { layout.sensY = it }, p)
         slider("Joystick dead zone", 0f, 0.5f, { layout.deadZone }, { layout.deadZone = it }, p)
         slider("Look-joystick speed", 0.3f, 3f, { layout.lookJoySpeed }, { layout.lookJoySpeed = it }, p)
-        val free = CheckBox(this).apply { text = "Free look: drag on empty screen to turn"; setTextColor(Color.WHITE); isChecked = layout.freeLook }
+        val free = CheckBox(this).apply { text = "Free look: drag on empty screen to turn"; setTextColor(Color.WHITE); isChecked = this@ControlsEditorActivity.layout.freeLook }
         free.setOnCheckedChangeListener { b, v -> if (b.isPressed) { layout.freeLook = v; store.save(layout) } }
         refreshers.add { free.isChecked = layout.freeLook }
         p.addView(free)
