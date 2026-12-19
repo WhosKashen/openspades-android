@@ -14,7 +14,7 @@ import kotlin.math.hypot
  * Every finger is bound to exactly one control when it touches down (or to the free-look area),
  * and stays bound until it lifts. That is what keeps camera turning from ever pressing Fire.
  */
-class ControlsView(ctx: Context, var mode: Int, var layout: Layout, var sink: Sink?) : View(ctx) {
+class ControlsView(ctx: Context, var mode: Int, var layout: Layout, var sink: ControlsView.Sink?) : View(ctx) {
 
     interface Sink {
         fun key(code: Int, down: Boolean)

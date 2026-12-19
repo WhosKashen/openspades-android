@@ -58,7 +58,13 @@ do_gradle() {
     fi
     # Only a download problem is worth retrying; a real compile error will not fix itself.
     if ! grep -qE "status code 429|Could not GET|Could not resolve|Read timed out|Connection reset" /tmp/gradle-attempt.log; then
-      echo "Gradle failed with a non-network error; not retrying."; exit 1
+      echo "Gradle failed with a non-network error; not retrying."
+      mkdir -p out
+      grep -E "^e: |error:|Unresolved|Type mismatch|Overload resolution" /tmp/gradle-attempt.log | sort -u > out/compile-errors.txt || true
+      echo "=============== COMPILE ERRORS ($(wc -l < out/compile-errors.txt)) ==============="
+      cat out/compile-errors.txt
+      echo "====================================================="
+      exit 1
     fi
     echo "Gradle attempt $attempt failed; waiting before retry (rate limit / network?)"
     sleep $((attempt * 45))
