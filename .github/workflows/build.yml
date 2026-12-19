@@ -20,6 +20,12 @@ jobs:
           path: .ccache
           key: ccache-${{ github.run_id }}
           restore-keys: ccache-
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-deps-${{ github.run_id }}
+          restore-keys: gradle-deps-
       - name: Unpack bundle (if uploaded as one archive)
         run: if [ -f openspades-android-port.tar.gz ]; then tar xzf openspades-android-port.tar.gz; fi
       - name: "1 - Install tools"

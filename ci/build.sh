@@ -47,7 +47,19 @@ do_gradle() {
   unzip -q -o /tmp/gradle.zip -d "$HOME/gradle-dist"
   export PATH="$HOME/gradle-dist/gradle-${GRADLE_VER}/bin:$PATH"
   gradle --version | head -4
-  ( cd android && gradle --no-daemon --console=plain assembleDebug -Pandroid.native.buildOutput=verbose )
+  # Maven Central sometimes answers 429 (rate limit) to shared CI runners. That is transient, so retry
+  # with a growing pause; Gradle keeps what it already downloaded between attempts.
+  local attempt ok=0
+  for attempt in 1 2 3 4 5; do
+    if ( cd android && gradle --no-daemon --console=plain assembleDebug -Pandroid.native.buildOutput=verbose \
+           -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 \
+           -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000 ); then
+      ok=1; break
+    fi
+    echo "Gradle attempt $attempt failed; waiting before retry (rate limit / network?)"
+    sleep $((attempt * 45))
+  done
+  [ "$ok" = 1 ] || { echo "Gradle failed after 5 attempts"; exit 1; }
 }
 do_verify() {
   step "verify + collect"
