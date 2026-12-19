@@ -42,6 +42,7 @@ do_native() {
 }
 do_gradle() {
   step "Gradle build (assembleDebug, arm64-v8a only)"
+  python3 ci/check_kotlin_comments.py android/app/src/main/java || { echo "Kotlin comment problem (see above)"; exit 1; }
   GRADLE_VER=8.9
   curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip"
   unzip -q -o /tmp/gradle.zip -d "$HOME/gradle-dist"

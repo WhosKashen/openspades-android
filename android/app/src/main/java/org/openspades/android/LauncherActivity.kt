@@ -312,9 +312,18 @@ class LauncherActivity : Activity() {
             ui { info.text = "Not downloaded: " + err + ". You can retry, or use Import zip with your own OpenSpades-0.1.3-Windows.zip." }
             done(); return
         }
+        ui { info.text = "Verifying download\u2026" }
+        val zipHash = try { GameFiles.sha256(part) } catch (e: Exception) { "" }
+        if (zipHash != GameFiles.ZIP_SHA256) {
+            part.delete()
+            ui { info.text = "Downloaded file does not match the official v0.1.3 archive (SHA-256 differs). Nothing was installed. Retry, or use Import zip." }
+            done(); return
+        }
         ui { info.text = "Installing\u2026" }
         val msg = try {
-            part.inputStream().use { GameFiles.install(it, resDir, File(filesDir, "Resources.backup")) { m -> ui { info.text = m } } }
+            part.inputStream().use { ins: java.io.InputStream ->
+                GameFiles.install(ins, resDir, File(filesDir, "Resources.backup")) { m: String -> ui { info.text = m } }
+            }
         } catch (e: Exception) { "Install failed: " + e.message }
         part.delete()
         ui { info.text = msg; bar.progress = 1000 }

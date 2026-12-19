@@ -10,7 +10,7 @@ import java.util.zip.ZipInputStream
 /**
  * Game data handling. The Nonfree pak is not ours to redistribute, so it is never inside the APK:
  * the app downloads the official OpenSpades 0.1.3 Windows release archive (or imports a copy the
- * user already has), extracts ONLY Resources/*.pak and PackageInfo.json into app-private storage,
+ * user already has), extracts ONLY the pak files and PackageInfo.json from its Resources folder into app-private storage,
  * and verifies every file against the SHA-256 of the v0.1.3 release.
  */
 object GameFiles {
@@ -26,6 +26,9 @@ object GameFiles {
         Asset("font-unifont.pak", 2184703, "d2edbf8739ac946cc5f877b1eb85983da85de01a6d131599466feea5d3df4611"),
         Asset("PackageInfo.json", -1, "aebbdb9472573df88bed6e12a06e67070b9f398dde74d364409211587c3f7447")
     )
+
+    /** SHA-256 of the official OpenSpades-0.1.3-Windows.zip (matches the archive supplied by the user). */
+    const val ZIP_SHA256 = "c1e72ee70615cc750445c9f1cd2f8afa68b6867f148ffd52e50e927982f3a36e"
 
     /** Official release archive, tried in order. */
     val SOURCES = listOf(
@@ -111,7 +114,7 @@ object GameFiles {
     }
 
     /**
-     * Extracts Resources/*.pak and PackageInfo.json from the archive into a staging folder, verifies it,
+     * Extracts the pak files and PackageInfo.json (Resources folder) from the archive into a staging folder, verifies it,
      * and only then swaps the files into [resDir]; replaced files are kept in [backupDir].
      * Returns a human readable result. Throws on a corrupt archive.
      */
@@ -134,7 +137,7 @@ object GameFiles {
                 e = zip.nextEntry
             }
         }
-        if (n == 0) { stage.deleteRecursively(); return "No Resources/*.pak found in that archive" }
+        if (n == 0) { stage.deleteRecursively(); return "No OpenSpades Resources pak files found in that archive" }
 
         onProgress("Verifying")
         val bad = ArrayList<String>()
