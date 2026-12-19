@@ -19,3 +19,11 @@
 - Shader fix: OpenGL ES cannot link several shader objects per stage, so all files of a stage in a `.program` are merged into one object (duplicate global declarations removed, `texture2DArrayLod` defined in the ES prelude). Offline-validated with glslang (166/166 variants); NOT yet run on the Mali compiler.
 - Shader failures now log name/stage/GLSL version/compiler output/line numbers/identifiers/numbered source (`SHADER COMPILE FAILED`); the report ZIP has `shader-failures.txt`.
 - Fatal error screen: native code writes `UserResources/fatal.txt` and returns; the launcher shows Exit to Android Launcher / View Diagnostics / Export Diagnostic Report. Launcher has an Exit button. Untested on a device (no Kotlin compiler in the build sandbox).
+
+## Round 7
+- Launcher is landscape-only (sensorLandscape, no activity restarts on rotation/density changes).
+- Touch controls: `ControlsView` overlay in `GameActivity` injects real SDL key/mouse events (WASD, Space, Ctrl, Shift, R, 1-4, T, Tab, Esc, LMB/RMB...). Every finger is bound to one control (or the free-look area) at touch-down, so turning can never press Fire. Overlay is hidden in menus (game asks for an absolute pointer) so normal touch->mouse works there.
+- Editor (`ControlsEditorActivity`, launcher > Touch Controls): drag, size, opacity, visible, hold/toggle, per-button reset, sensitivity X/Y, dead zone, look-joystick speed, free look, mirror, presets (Default/Beginner/Compact/Advanced/Left-handed), multiple layouts (new/duplicate/rename/delete), import/export via clipboard, Test-touches mode that shows which control owns each finger. Saved automatically.
+- Keyboard: engine sets SDL_HINT_ENABLE_SCREEN_KEYBOARD=0 and re-arms SDL text input; `GameActivity` shows the IME on a tap when the game has a focused text field and hides it when not. Back hides keyboard first; otherwise Back = Escape, double Back leaves the game.
+- Game Files: in-app download of the official OpenSpades 0.1.3 Windows archive (resume, retry, cancel, progress/speed), extract only pak/PackageInfo.json, SHA-256 verify, staged install with backup, or import your own zip.
+- NOT done yet: motion blur toggle, FPS counter, Misc settings audit, SPConfig flush/backup, launcher Graphics/Audio/Profile/Multiplayer pages, custom icon prep.

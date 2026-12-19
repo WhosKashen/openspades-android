@@ -29,28 +29,60 @@ class LauncherActivity : Activity() {
     private val resDir get() = File(filesDir, "Resources")
     private val userDir get() = File(filesDir, "UserResources")
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private lateinit var layoutInfo: TextView
+    private val store by lazy { ControlStore(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#0f1115"))
-            setPadding(48, 96, 48, 48)
+            setPadding(dp(24), dp(16), dp(24), dp(16))
         }
-        root.addView(TextView(this).apply {
-            text = "OpenSpades"; textSize = 34f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+        // left: title, status, Play
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply { rightMargin = dp(16) }
+        }
+        left.addView(TextView(this).apply {
+            text = "OpenSpades"; textSize = 32f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
         })
-        root.addView(TextView(this).apply {
-            text = "v0.1.3 • native Android ARM64 port"; setTextColor(Color.parseColor("#8b93a1")); setPadding(0, 0, 0, 48)
+        left.addView(TextView(this).apply {
+            text = "v0.1.3 \u2022 native Android ARM64 port"; setTextColor(Color.parseColor("#8b93a1")); setPadding(0, 0, 0, dp(16))
         })
-        status = TextView(this).apply { setTextColor(Color.parseColor("#c9d1d9")); textSize = 15f; setPadding(0, 0, 0, 32) }
-        root.addView(status)
-        root.addView(button("Import game data (.zip)") { pickZip() })
-        play = button("Play") { startActivity(Intent(this, GameActivity::class.java)) }
-        root.addView(play)
-        root.addView(button("Diagnostics") { showDiagnostics() })
-        root.addView(button("Share logs / diagnostics") { shareLogs() })
-        root.addView(button("Exit") { exitApp() })
-        setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0f1115")); addView(root) })
+        status = TextView(this).apply { setTextColor(Color.parseColor("#c9d1d9")); textSize = 14f; setPadding(0, 0, 0, dp(6)) }
+        layoutInfo = TextView(this).apply { setTextColor(Color.parseColor("#8b93a1")); textSize = 13f; setPadding(0, 0, 0, dp(16)) }
+        left.addView(status)
+        left.addView(layoutInfo)
+        play = button("Play") { startGame() }
+        play.textSize = 20f
+        play.minimumHeight = dp(64)
+        left.addView(play)
+        root.addView(left)
+
+        // right: sections
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        right.addView(button("Touch Controls") { startActivity(Intent(this, ControlsEditorActivity::class.java)) })
+        right.addView(button("Game Files") { showGameFiles() })
+        right.addView(button("Diagnostics") { showDiagnostics() })
+        right.addView(button("Share logs") { shareLogs() })
+        right.addView(button("Exit") { exitApp() })
+        root.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+            addView(right)
+        })
+        setContentView(root)
+    }
+
+    private fun startGame() {
+        if (!dataOk()) {
+            Toast.makeText(this, "Game files are missing. Open Game Files first.", Toast.LENGTH_LONG).show()
+            showGameFiles()
+            return
+        }
+        startActivity(Intent(this, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
     override fun onResume() {
@@ -145,20 +177,21 @@ class LauncherActivity : Activity() {
 
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#2a6df4"))
-        isAllCaps = false; gravity = Gravity.CENTER
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 24 }
+        isAllCaps = false; gravity = Gravity.CENTER; textSize = 16f
+        minimumHeight = dp(52)
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
         setOnClickListener { onClick() }
     }
 
-    private fun dataOk() = resDir.listFiles { f -> f.name.endsWith(".pak") }?.isNotEmpty() == true &&
-        File(resDir, "PackageInfo.json").exists()
+    private fun dataOk() = GameFiles.allInstalled(resDir)
 
     private fun refresh() {
-        val paks = resDir.listFiles { f -> f.name.endsWith(".pak") }?.sortedBy { it.name } ?: emptyList()
+        val have = GameFiles.REQUIRED.count { File(resDir, it.name).exists() }
         status.text = if (dataOk())
-            "Game data: OK (${paks.size} pak files, ${paks.sumOf { it.length() } / 1024 / 1024} MB)"
+            "Game files: installed (" + have + "/" + GameFiles.REQUIRED.size + ")"
         else
-            "Game data: MISSING\nTap “Import game data” and choose your OpenSpades-0.1.3-Windows.zip."
+            "Game files: MISSING (" + have + "/" + GameFiles.REQUIRED.size + "). Open Game Files to download them."
+        layoutInfo.text = "Touch layout: " + store.active
         play.isEnabled = dataOk(); play.alpha = if (dataOk()) 1f else 0.4f
     }
 
@@ -172,38 +205,122 @@ class LauncherActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri: Uri = data?.data ?: return
         if (requestCode != reqImport || resultCode != RESULT_OK) return
-        status.text = "Importing…"
+        status.text = "Importing\u2026"
         thread {
-            val msg = try { importZip(uri) } catch (e: Exception) { "Import failed: ${e.message}" }
-            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); refresh() }
+            val msg = try {
+                contentResolver.openInputStream(uri)!!.use { GameFiles.install(it, resDir, File(filesDir, "Resources.backup")) { } }
+            } catch (e: Exception) { "Import failed: " + e.message }
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); refresh(); gfRefresh?.invoke() }
         }
     }
 
-    /** Copies the .pak files and PackageInfo.json from the zip's Resources folder (any folder depth). */
-    private fun importZip(uri: Uri): String {
-        resDir.mkdirs()
-        var n = 0
-        contentResolver.openInputStream(uri)!!.use { raw ->
-            ZipInputStream(raw).use { zip ->
-                var e = zip.nextEntry
-                while (e != null) {
-                    val name = e.name.replace('\\', '/')
-                    val base = name.substringAfterLast('/')
-                    val inResources = name.contains("Resources/")
-                    if (!e.isDirectory && inResources && (base.endsWith(".pak") || base == "PackageInfo.json")) {
-                        File(resDir, base).outputStream().use { zip.copyTo(it) }; n++
+    // ---- Game Files (download / import / verify) ----------------------------------------------
+    private var gfRefresh: (() -> Unit)? = null
+    @Volatile private var cancelDl = false
+    @Volatile private var downloading = false
+
+    private fun fmtMB(b: Long) = String.format("%.1f MB", b / 1048576.0)
+
+    private fun showGameFiles() {
+        val ll = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
+        val list = TextView(this).apply { textSize = 12f; typeface = Typeface.MONOSPACE; text = "Checking files\u2026" }
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        val info = TextView(this).apply { textSize = 12f; text = "" }
+        val sources = TextView(this).apply {
+            textSize = 11f
+            text = "Source: official OpenSpades 0.1.3 release archive (" + GameFiles.SOURCES[0] + "). " +
+                "Only the .pak files and PackageInfo.json are extracted, then checked against the release SHA-256."
+        }
+        val dlBtn = Button(this).apply { isAllCaps = false; text = "Download" }
+        val impBtn = Button(this).apply { isAllCaps = false; text = "Import zip\u2026" }
+        val verBtn = Button(this).apply { isAllCaps = false; text = "Verify" }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (b in listOf(dlBtn, impBtn, verBtn)) row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        ll.addView(list); ll.addView(bar); ll.addView(info); ll.addView(row); ll.addView(sources)
+        val sv = ScrollView(this); sv.addView(ll)
+
+        fun verify() {
+            list.text = "Checking files\u2026"
+            thread {
+                val st = try { GameFiles.check(resDir) } catch (e: Exception) { null }
+                runOnUiThread {
+                    if (st == null) { list.text = "Could not read files"; return@runOnUiThread }
+                    val sb = StringBuilder()
+                    for (x in st) {
+                        val s = when (x.state) {
+                            GameFiles.State.VERIFIED -> "OK (verified)"
+                            GameFiles.State.MISSING -> "MISSING"
+                            GameFiles.State.CORRUPT -> "DIFFERENT from v0.1.3 release"
+                        }
+                        sb.append(x.asset.name).append("\n   ").append(fmtMB(x.bytes)).append("  ").append(s).append("\n")
                     }
-                    e = zip.nextEntry
+                    list.text = sb.toString()
+                    refresh()
                 }
             }
         }
-        return if (n == 0) "No Resources/*.pak found in that zip" else "Imported $n files"
+        gfRefresh = { verify() }
+        verify()
+
+        dlBtn.setOnClickListener {
+            if (downloading) { cancelDl = true; info.text = "Cancelling\u2026"; return@setOnClickListener }
+            downloading = true; cancelDl = false
+            dlBtn.text = "Cancel"
+            thread { runDownload(bar, info) { runOnUiThread { downloading = false; dlBtn.text = "Download"; verify() } } }
+        }
+        impBtn.setOnClickListener { pickZip() }
+        verBtn.setOnClickListener { verify() }
+
+        android.app.AlertDialog.Builder(this).setTitle("Game Files").setView(sv)
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { gfRefresh = null }
+            .show()
     }
 
-    private val reportsDir get() = File(userDir, "reports")
+    private fun runDownload(bar: android.widget.ProgressBar, info: TextView, done: () -> Unit) {
+        fun ui(f: () -> Unit) = runOnUiThread { f() }
+        val part = File(cacheDir, "OpenSpades-0.1.3-Windows.zip.part")
+        var ok = false
+        var err = ""
+        for (url in GameFiles.SOURCES) {
+            var attempt = 0
+            while (attempt < 3 && !ok && !cancelDl) {
+                attempt++
+                try {
+                    GameFiles.download(url, part, { cancelDl }) { p ->
+                        ui {
+                            if (p.total > 0) bar.progress = (p.done * 1000 / p.total).toInt()
+                            val pct = if (p.total > 0) (p.done * 100 / p.total).toString() + "%" else "?"
+                            info.text = p.text + " " + pct + "  " + fmtMB(p.done) + " / " +
+                                (if (p.total > 0) fmtMB(p.total) else "?") + "  " + String.format("%.2f MB/s", p.bytesPerSec / 1048576.0)
+                        }
+                    }
+                    ok = true
+                } catch (c: GameFiles.Cancelled) {
+                    err = "Cancelled (partial download kept, it will resume)"
+                    break
+                } catch (e: Exception) {
+                    err = e.message ?: e.toString()
+                    ui { info.text = "Attempt " + attempt + " failed: " + err + (if (attempt < 3) " - retrying\u2026" else "") }
+                    try { Thread.sleep(1500) } catch (x: InterruptedException) { }
+                }
+            }
+            if (ok || cancelDl) break
+            part.delete() // different server next: do not mix partial files
+        }
+        if (!ok) {
+            ui { info.text = "Not downloaded: " + err + ". You can retry, or use Import zip with your own OpenSpades-0.1.3-Windows.zip." }
+            done(); return
+        }
+        ui { info.text = "Installing\u2026" }
+        val msg = try {
+            part.inputStream().use { GameFiles.install(it, resDir, File(filesDir, "Resources.backup")) { m -> ui { info.text = m } } }
+        } catch (e: Exception) { "Install failed: " + e.message }
+        part.delete()
+        ui { info.text = msg; bar.progress = 1000 }
+        done()
+    }
 
-    // Keeps a copy of each run's log (the game rewrites SystemMessages.log on every start) so
-    // earlier startup failures can still be inspected. The newest 10 are kept.
     private fun archiveLog() {
         try {
             val log = File(userDir, "SystemMessages.log")

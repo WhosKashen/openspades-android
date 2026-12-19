@@ -553,7 +553,7 @@ index 9bec44c..15d6367 100644
  			IGLDevice::UInteger GetHandle() const { return handle; }
  
 diff --git a/Sources/Gui/Main.cpp b/Sources/Gui/Main.cpp
-index a129570..888e560 100644
+index a129570..528e027 100644
 --- a/Sources/Gui/Main.cpp
 +++ b/Sources/Gui/Main.cpp
 @@ -18,6 +18,7 @@
@@ -584,7 +584,19 @@ index a129570..888e560 100644
  #elif defined(__APPLE__)
  		std::string home = getenv("HOME");
  		spades::FileManager::AddFileSystem(new spades::DirectoryFileSystem("./Resources", false));
-@@ -599,7 +613,12 @@ int main(int argc, char **argv) {
+@@ -587,6 +601,11 @@ int main(int argc, char **argv) {
+ 		ThreadQuantumSetter quantumSetter;
+ 		(void)quantumSetter; // suppress "unused variable" warning
+ 
++#ifdef __ANDROID__
++		// Never pop the Android keyboard up on SDL_StartTextInput(); GameActivity shows it when
++		// the user taps a text field (chat, server address, player name...).
++		SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
++#endif
+ 		SDL_InitSubSystem(SDL_INIT_VIDEO);
+ 
+ 		// we want to show splash window at least for some time...
+@@ -599,7 +618,12 @@ int main(int argc, char **argv) {
  
  		// everything is now ready!
  		if (!g_autoconnect) {
@@ -597,7 +609,7 @@ index a129570..888e560 100644
  				splashWindow.reset();
  
  				SPLog("Starting main screen");
-@@ -636,6 +655,22 @@ int main(int argc, char **argv) {
+@@ -636,6 +660,22 @@ int main(int argc, char **argv) {
  
  		SPLog("[!] Terminating due to the fatal error: %s", ex.what());
  
@@ -1010,10 +1022,62 @@ index 66c7686..7bbdb7c 100644
  			}
  		}
 diff --git a/Sources/Gui/SDLRunner.cpp b/Sources/Gui/SDLRunner.cpp
-index cff3ecc..d22133d 100644
+index cff3ecc..e24b4e5 100644
 --- a/Sources/Gui/SDLRunner.cpp
 +++ b/Sources/Gui/SDLRunner.cpp
-@@ -454,6 +454,13 @@ namespace spades {
+@@ -24,6 +24,17 @@
+ 
+ #include "SDLRunner.h"
+ 
++#ifdef __ANDROID__
++#include <atomic>
++#include <jni.h>
++// bit0: the game wants text input (chat box / text field focused)
++// bit1: the game wants an absolute mouse pointer (menus); 0 = in-game relative look
++static std::atomic<int> g_androidInputFlags{2};
++extern "C" JNIEXPORT jint JNICALL Java_org_openspades_android_NativeBridge_flags(JNIEnv *, jclass) {
++	return g_androidInputFlags.load();
++}
++#endif
++
+ #include "SDLGLDevice.h"
+ #include <Audio/ALDevice.h>
+ #include <Audio/NullDevice.h>
+@@ -272,11 +283,23 @@ namespace spades {
+ 					}
+ 
+ 					bool ed = view->AcceptsTextInput();
++#ifdef __ANDROID__
++					// The Android keyboard is shown by the launcher's GameActivity when the user
++					// taps a text field (SDL_HINT_ENABLE_SCREEN_KEYBOARD=0 stops SDL from popping it
++					// up on its own). SDL stops text input when the IME loses focus, so keep
++					// re-enabling it while the game still wants text.
++					if (ed && !SDL_IsTextInputActive()) {
++						SDL_StartTextInput();
++					} else if (!ed && SDL_IsTextInputActive()) {
++						SDL_StopTextInput();
++					}
++#else
+ 					if (ed && !editing) {
+ 						SDL_StartTextInput();
+ 					} else if (!ed && editing) {
+ 						SDL_StopTextInput();
+ 					}
++#endif
+ 					editing = ed;
+ 					if (editing) {
+ 						AABB2 rt = view->GetTextInputRect();
+@@ -289,6 +312,9 @@ namespace spades {
+ 					}
+ 
+ 					bool ab = view->NeedsAbsoluteMouseCoordinate();
++#ifdef __ANDROID__
++					g_androidInputFlags.store((ed ? 1 : 0) | (ab ? 2 : 0));
++#endif
+ 					if (ab != absoluteMouseCoord) {
+ 						absoluteMouseCoord = ab;
+ 						SDL_SetRelativeMouseMode(absoluteMouseCoord ? SDL_FALSE : SDL_TRUE);
+@@ -454,6 +480,13 @@ namespace spades {
  				switch (rtype) {
  					case RendererType::GL:
  						sdlFlags = SDL_WINDOW_OPENGL;
