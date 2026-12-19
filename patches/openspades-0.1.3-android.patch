@@ -24,6 +24,230 @@ index 3a877b2..49b4475 100644
  	}
  
  	const char *DescribeError(ALenum e) {
+diff --git a/Sources/Client/Client.h b/Sources/Client/Client.h
+index 5361ae6..01d37f2 100644
+--- a/Sources/Client/Client.h
++++ b/Sources/Client/Client.h
+@@ -87,13 +87,35 @@ namespace spades {
+ 
+ 			class FPSCounter {
+ 				Stopwatch sw;
++				Stopwatch frameSw;
+ 				int numFrames;
+ 				double lastFps;
+ 
++				// Frame timing: every call to MarkFrame() is one rendered frame, so the time between
++				// two calls is the real frame time (including swap / vsync waiting).
++				bool hasPrevFrame;
++				int timedFrames;
++				double sumMs;
++				double worstMs;
++				double lastFrameMs;
++				double lastWorstMs;
++				// the last 10 half-second windows (about 5 s) for average / minimum
++				static const int HistorySize = 10;
++				int histFrames[HistorySize];
++				double histSeconds[HistorySize];
++				double histWorstMs[HistorySize];
++				int histCount;
++				int histPos;
++				double avgFps;
++				double minFps;
++
+ 			public:
+ 				FPSCounter();
+ 				void MarkFrame();
+ 				double GetFps() { return lastFps; }
++				double GetFrameMs() { return lastFrameMs; }
++				double GetAverageFps() { return avgFps; }
++				double GetMinimumFps() { return minFps; }
+ 			};
+ 
+ 			FPSCounter fpsCounter;
+@@ -373,6 +395,7 @@ namespace spades {
+ 			void DrawAlert();
+ 			void DrawDebugAim();
+ 			void DrawStats();
++			void DrawFPSOverlay();
+ 
+ 			void DrawScene();
+ 			void AddGrenadeToScene(Grenade *);
+diff --git a/Sources/Client/Client_Draw.cpp b/Sources/Client/Client_Draw.cpp
+index a3a3ae8..e1fe3b2 100644
+--- a/Sources/Client/Client_Draw.cpp
++++ b/Sources/Client/Client_Draw.cpp
+@@ -69,6 +69,14 @@ SPADES_SETTING(cg_keyAltAttack);
+ SPADES_SETTING(cg_keyCrouch);
+ DEFINE_SPADES_SETTING(cg_screenshotFormat, "jpeg");
+ DEFINE_SPADES_SETTING(cg_stats, "0");
++// On-screen FPS counter (in-game Preferences > Graphics)
++DEFINE_SPADES_SETTING(cg_fpsCounter, "0");
++DEFINE_SPADES_SETTING(cg_fpsPos, "1");        // 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
++DEFINE_SPADES_SETTING(cg_fpsSize, "1");       // 0 small, 1 medium, 2 large
++DEFINE_SPADES_SETTING(cg_fpsFrameTime, "0");  // also show the frame time in ms
++DEFINE_SPADES_SETTING(cg_fpsDetail, "0");     // average / minimum fps and graphics settings
++DEFINE_SPADES_SETTING(cg_fpsColored, "1");    // green / yellow / red by speed
++SPADES_SETTING(r_cameraBlur);
+ DEFINE_SPADES_SETTING(cg_hideHud, "0");
+ DEFINE_SPADES_SETTING(cg_playerNames, "2");
+ DEFINE_SPADES_SETTING(cg_playerNameX, "0");
+@@ -941,6 +949,73 @@ namespace spades {
+ 			                 Vector4(0.f, 0.f, 0.f, 0.5f));
+ 		}
+ 
++		void Client::DrawFPSOverlay() {
++			SPADES_MARK_FUNCTION();
++
++			if (!cg_fpsCounter)
++				return;
++
++			double fps = fpsCounter.GetFps();
++			char buf[128];
++			std::vector<std::string> lines;
++			if (fps <= 0.0) {
++				lines.push_back("-- FPS");
++			} else {
++				if (cg_fpsFrameTime)
++					snprintf(buf, sizeof(buf), "%.0f FPS  %.1f ms", fps, fpsCounter.GetFrameMs());
++				else
++					snprintf(buf, sizeof(buf), "%.0f FPS", fps);
++				lines.push_back(buf);
++			}
++			if (cg_fpsDetail) {
++				snprintf(buf, sizeof(buf), "avg %.0f  min %.0f", fpsCounter.GetAverageFps(),
++				         fpsCounter.GetMinimumFps());
++				lines.push_back(buf);
++				snprintf(buf, sizeof(buf), "%dx%d  motion blur %s", (int)renderer->ScreenWidth(),
++				         (int)renderer->ScreenHeight(), r_cameraBlur ? "ON" : "OFF");
++				lines.push_back(buf);
++			}
++
++			float scale = 1.0f;
++			if ((int)cg_fpsSize == 0)
++				scale = 0.75f;
++			else if ((int)cg_fpsSize >= 2)
++				scale = 1.45f;
++
++			Vector4 color(1.f, 1.f, 1.f, 1.f);
++			if (cg_fpsColored && fps > 0.0) {
++				if (fps >= 50.0)
++					color = Vector4(0.55f, 1.f, 0.55f, 1.f);
++				else if (fps >= 30.0)
++					color = Vector4(1.f, 0.9f, 0.35f, 1.f);
++				else
++					color = Vector4(1.f, 0.45f, 0.4f, 1.f);
++			}
++
++			IFont *font = fontManager->GetGuiFont();
++			float scrWidth = renderer->ScreenWidth();
++			float scrHeight = renderer->ScreenHeight();
++			float margin = 8.f;
++			float lineH = font->Measure("Ag").y * scale;
++
++			float width = 0.f;
++			for (const auto &l : lines)
++				width = std::max(width, font->Measure(l).x * scale);
++			float height = lineH * lines.size();
++
++			int pos = cg_fpsPos;
++			float x = (pos == 1 || pos == 3) ? scrWidth - width - margin : margin;
++			float y = (pos >= 2) ? scrHeight - height - margin : margin;
++			IRenderer *r = renderer;
++			r->SetColorAlphaPremultiplied(Vector4(0.f, 0.f, 0.f, 0.35f));
++			r->DrawImage(nullptr, AABB2(x - 4.f, y - 2.f, width + 8.f, height + 4.f));
++			for (size_t i = 0; i < lines.size(); i++) {
++				font->DrawShadow(lines[i], Vector2(x, y + lineH * i), scale,
++				                 i == 0 ? color : Vector4(1.f, 1.f, 1.f, 1.f),
++				                 Vector4(0.f, 0.f, 0.f, 0.6f));
++			}
++		}
++
+ 		void Client::Draw2D() {
+ 			SPADES_MARK_FUNCTION();
+ 
+@@ -951,6 +1026,7 @@ namespace spades {
+ 			}
+ 
+ 			DrawStats();
++			DrawFPSOverlay();
+ 		}
+ 	}
+ }
+diff --git a/Sources/Client/Client_FPSCounter.cpp b/Sources/Client/Client_FPSCounter.cpp
+index e4a9883..fdcf667 100644
+--- a/Sources/Client/Client_FPSCounter.cpp
++++ b/Sources/Client/Client_FPSCounter.cpp
+@@ -26,14 +26,69 @@
+ namespace spades {
+ 	namespace client {
+ 
+-		Client::FPSCounter::FPSCounter() : numFrames(0), lastFps(0.0) { sw.Reset(); }
++		Client::FPSCounter::FPSCounter()
++		    : numFrames(0),
++		      lastFps(0.0),
++		      hasPrevFrame(false),
++		      timedFrames(0),
++		      sumMs(0.0),
++		      worstMs(0.0),
++		      lastFrameMs(0.0),
++		      lastWorstMs(0.0),
++		      histCount(0),
++		      histPos(0),
++		      avgFps(0.0),
++		      minFps(0.0) {
++			sw.Reset();
++			frameSw.Reset();
++			for (int i = 0; i < HistorySize; i++) {
++				histFrames[i] = 0;
++				histSeconds[i] = 0.0;
++				histWorstMs[i] = 0.0;
++			}
++		}
+ 
+ 		void Client::FPSCounter::MarkFrame() {
++			double ms = frameSw.GetTime() * 1000.0;
++			frameSw.Reset();
++			if (hasPrevFrame) {
++				timedFrames++;
++				sumMs += ms;
++				if (ms > worstMs)
++					worstMs = ms;
++			}
++			hasPrevFrame = true;
++
+ 			numFrames++;
+ 			if (sw.GetTime() > 0.5) {
+ 				auto diff = sw.GetTime();
+ 				lastFps = static_cast<double>(numFrames) / diff;
++				if (timedFrames > 0) {
++					lastFrameMs = sumMs / timedFrames;
++					lastWorstMs = worstMs;
++				}
++
++				histFrames[histPos] = numFrames;
++				histSeconds[histPos] = diff;
++				histWorstMs[histPos] = worstMs;
++				histPos = (histPos + 1) % HistorySize;
++				if (histCount < HistorySize)
++					histCount++;
++				int frames = 0;
++				double seconds = 0.0, worst = 0.0;
++				for (int i = 0; i < histCount; i++) {
++					frames += histFrames[i];
++					seconds += histSeconds[i];
++					if (histWorstMs[i] > worst)
++						worst = histWorstMs[i];
++				}
++				avgFps = seconds > 0.0 ? frames / seconds : 0.0;
++				minFps = worst > 0.0 ? 1000.0 / worst : 0.0;
++
+ 				numFrames = 0;
++				timedFrames = 0;
++				sumMs = 0.0;
++				worstMs = 0.0;
+ 				sw.Reset();
+ 			}
+ 		}
 diff --git a/Sources/Client/MumbleLink.cpp b/Sources/Client/MumbleLink.cpp
 index a0279d5..9cf8d02 100644
 --- a/Sources/Client/MumbleLink.cpp
@@ -117,6 +341,80 @@ index cb02ec1..1df692d 100644
  			SPRaise("Failed to dlload '%s': %s", fn, err.c_str());
  		}
  	}
+diff --git a/Sources/Core/Settings.cpp b/Sources/Core/Settings.cpp
+index 7c679c3..5dd94d9 100644
+--- a/Sources/Core/Settings.cpp
++++ b/Sources/Core/Settings.cpp
+@@ -29,9 +29,19 @@
+ #include <Core/IStream.h>
+ #include <Core/Math.h>
+ 
++#ifdef __ANDROID__
++#include <cstdio>
++#include <unistd.h>
++#include <string>
++#endif
++
+ namespace spades {
+ 
+ #define CONFIGFILE "SPConfig.cfg"
++
++#ifdef __ANDROID__
++	extern std::string g_userResourceDirectory;
++#endif
+ 	static Settings *instance = NULL;
+ 
+ 	Settings *Settings::GetInstance() {
+@@ -65,6 +75,16 @@ namespace spades {
+ 		SPLog("Loading preferences from " CONFIGFILE);
+ 		loaded = false;
+ 		try {
++#ifdef __ANDROID__
++			// An interrupted save can leave only the .bak: restore it.
++			{
++				std::string cfg = g_userResourceDirectory + "/" CONFIGFILE;
++				if (access(cfg.c_str(), F_OK) != 0 && access((cfg + ".bak").c_str(), F_OK) == 0) {
++					SPLog("Restoring " CONFIGFILE " from backup");
++					rename((cfg + ".bak").c_str(), cfg.c_str());
++				}
++			}
++#endif
+ 			if (FileManager::FileExists(CONFIGFILE)) {
+ 				SPLog(CONFIGFILE " found.");
+ 
+@@ -264,8 +284,32 @@ namespace spades {
+ 				column = 0;
+ 			}
+ 
++#ifdef __ANDROID__
++			// Crash-safe save: write a temporary file, keep the previous good file as .bak, then rename.
++			{
++				std::string cfg = g_userResourceDirectory + "/" CONFIGFILE;
++				std::string tmp = cfg + ".tmp";
++				std::string bak = cfg + ".bak";
++				FILE *f = fopen(tmp.c_str(), "wb");
++				if (!f)
++					SPRaise("Cannot open %s for writing", tmp.c_str());
++				size_t w = fwrite(buffer.data(), 1, buffer.size(), f);
++				fflush(f);
++				fsync(fileno(f));
++				fclose(f);
++				if (w != buffer.size()) {
++					remove(tmp.c_str());
++					SPRaise("Short write while saving preferences");
++				}
++				if (access(cfg.c_str(), F_OK) == 0)
++					rename(cfg.c_str(), bak.c_str());
++				if (rename(tmp.c_str(), cfg.c_str()) != 0)
++					SPRaise("Cannot replace %s", cfg.c_str());
++			}
++#else
+ 			std::unique_ptr<IStream> s(FileManager::OpenForWriting(CONFIGFILE));
+ 			s->Write(buffer);
++#endif
+ 
+ 		} catch (const std::exception &ex) {
+ 			SPLog("Failed to save preference: %s", ex.what());
 diff --git a/Sources/Draw/GLProgram.cpp b/Sources/Draw/GLProgram.cpp
 index 1cff5fe..c7545cc 100644
 --- a/Sources/Draw/GLProgram.cpp
@@ -330,6 +628,38 @@ index 692397e..0569938 100644
  			s->AddSource(finalSource);
  
  			Stopwatch sw;
+diff --git a/Sources/Draw/GLRenderer.cpp b/Sources/Draw/GLRenderer.cpp
+index 41ca003..91a503d 100644
+--- a/Sources/Draw/GLRenderer.cpp
++++ b/Sources/Draw/GLRenderer.cpp
+@@ -889,6 +889,10 @@ namespace spades {
+ 
+ 				if (settings.r_cameraBlur && !sceneDef.denyCameraBlur) {
+ 					GLProfiler::Context p(*profiler, "Camera Blur");
++					// The setting can be switched on during a match (in-game Preferences), so the
++					// filter is created on first use instead of only at renderer start-up.
++					if (!cameraBlur)
++						cameraBlur = new GLCameraBlurFilter(this);
+ 					// FIXME: better (correctly constructed) radial blur algorithm
+ 					handle = cameraBlur->Filter(handle, sceneDef.radialBlur);
+ 				}
+diff --git a/Sources/Draw/GLSettings.cpp b/Sources/Draw/GLSettings.cpp
+index c5197b0..8fc3c26 100644
+--- a/Sources/Draw/GLSettings.cpp
++++ b/Sources/Draw/GLSettings.cpp
+@@ -22,7 +22,12 @@
+ 
+ DEFINE_SPADES_SETTING(r_blitFramebuffer, "1");
+ DEFINE_SPADES_SETTING(r_bloom, "1");
++#ifdef __ANDROID__
++// Camera (motion) blur costs frame time and smears fast turns on low-end GPUs: OFF by default on Android.
++DEFINE_SPADES_SETTING(r_cameraBlur, "0");
++#else
+ DEFINE_SPADES_SETTING(r_cameraBlur, "1");
++#endif
+ DEFINE_SPADES_SETTING(r_colorCorrection, "1");
+ DEFINE_SPADES_SETTING(r_debugTiming, "0");
+ DEFINE_SPADES_SETTING(r_debugTimingOutputScreen, "1");
 diff --git a/Sources/Draw/GLShader.cpp b/Sources/Draw/GLShader.cpp
 index c9ca725..b641ca4 100644
 --- a/Sources/Draw/GLShader.cpp
@@ -1022,7 +1352,7 @@ index 66c7686..7bbdb7c 100644
  			}
  		}
 diff --git a/Sources/Gui/SDLRunner.cpp b/Sources/Gui/SDLRunner.cpp
-index cff3ecc..e24b4e5 100644
+index cff3ecc..b7aac70 100644
 --- a/Sources/Gui/SDLRunner.cpp
 +++ b/Sources/Gui/SDLRunner.cpp
 @@ -24,6 +24,17 @@
@@ -1043,7 +1373,20 @@ index cff3ecc..e24b4e5 100644
  #include "SDLGLDevice.h"
  #include <Audio/ALDevice.h>
  #include <Audio/NullDevice.h>
-@@ -272,11 +283,23 @@ namespace spades {
+@@ -161,6 +172,12 @@ namespace spades {
+ 				case SDL_TEXTEDITING:
+ 					view->TextEditingEvent(event.edit.text, event.edit.start, event.edit.length);
+ 					break;
++				case SDL_APP_WILLENTERBACKGROUND:
++				case SDL_APP_TERMINATING:
++				case SDL_APP_LOWMEMORY:
++					// Android may kill a backgrounded app at any time: save the preferences now.
++					Settings::GetInstance()->Flush();
++					break;
+ 				case SDL_WINDOWEVENT:
+ 					if (event.window.type == SDL_WINDOWEVENT_FOCUS_GAINED) {
+ 						SDL_ShowCursor(0);
+@@ -272,11 +289,23 @@ namespace spades {
  					}
  
  					bool ed = view->AcceptsTextInput();
@@ -1067,7 +1410,7 @@ index cff3ecc..e24b4e5 100644
  					editing = ed;
  					if (editing) {
  						AABB2 rt = view->GetTextInputRect();
-@@ -289,6 +312,9 @@ namespace spades {
+@@ -289,16 +318,31 @@ namespace spades {
  					}
  
  					bool ab = view->NeedsAbsoluteMouseCoordinate();
@@ -1077,7 +1420,29 @@ index cff3ecc..e24b4e5 100644
  					if (ab != absoluteMouseCoord) {
  						absoluteMouseCoord = ab;
  						SDL_SetRelativeMouseMode(absoluteMouseCoord ? SDL_FALSE : SDL_TRUE);
-@@ -454,6 +480,13 @@ namespace spades {
+ 					}
+ 
++#ifdef __ANDROID__
++					{
++						// periodic autosave (a crash or kill would otherwise lose changed settings)
++						static Uint32 lastFlush = SDL_GetTicks();
++						Uint32 now = SDL_GetTicks();
++						if (now - lastFlush > 30000) {
++							lastFlush = now;
++							Settings::GetInstance()->Flush();
++						}
++					}
++#endif
+ 					while (SDL_PollEvent(&event)) {
+ 						ProcessEvent(event, view);
+ 					}
+ 				}
+ 
++				Settings::GetInstance()->Flush();
+ 				SPLog("Leaving Client Loop");
+ 			}
+ 		}
+@@ -454,6 +498,13 @@ namespace spades {
  				switch (rtype) {
  					case RendererType::GL:
  						sdlFlags = SDL_WINDOW_OPENGL;

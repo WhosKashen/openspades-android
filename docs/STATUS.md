@@ -27,3 +27,11 @@
 - Keyboard: engine sets SDL_HINT_ENABLE_SCREEN_KEYBOARD=0 and re-arms SDL text input; `GameActivity` shows the IME on a tap when the game has a focused text field and hides it when not. Back hides keyboard first; otherwise Back = Escape, double Back leaves the game.
 - Game Files: in-app download of the official OpenSpades 0.1.3 Windows archive (resume, retry, cancel, progress/speed), extract only pak/PackageInfo.json, SHA-256 verify, staged install with backup, or import your own zip.
 - NOT done yet: motion blur toggle, FPS counter, Misc settings audit, SPConfig flush/backup, launcher Graphics/Audio/Profile/Multiplayer pages, custom icon prep.
+
+## Round 8
+- App icon: user image integrated (legacy mipmaps mdpi..xxxhdpi + adaptive foreground/background in mipmap-anydpi-v26, manifest icon/roundIcon).
+- Motion blur = the renderer's camera blur filter (`r_cameraBlur`, GLCameraBlurFilter). Default OFF on Android. The filter is now created lazily so it can be switched on mid-match. In-game Preferences > Graphics toggles it immediately.
+- FPS counter (`cg_fpsCounter`, position/size/frame-time/detail/colour): real frame times from Client::RunFrame, 0.5 s windows, avg/min over ~5 s.
+- Misc tab: the stock tab only had "Enable Startup Window" (no startup window exists on Android). Replaced with working Master Volume (`s_gain`), Hide HUD, Show Statistics and an Android note. Delivered as a script override pak (`pak900-Android.pak` built from `android-override/` by ci/make_override_pak.py, copied by the launcher).
+- Settings persistence: SPConfig.cfg written atomically (tmp + fsync + rename, previous kept as .bak, restored if missing), flushed on background/terminate events, every 30 s in-game and when leaving the client loop. Touch layouts autosave (SharedPreferences).
+- Not done: launcher Graphics/Audio/Profile/Multiplayer pages, Low/Medium/High blur levels (the filter has no strength parameter), measured before/after FPS (needs the device).

@@ -82,7 +82,27 @@ class LauncherActivity : Activity() {
             showGameFiles()
             return
         }
+        installOverridePak()
         startActivity(Intent(this, GameActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
+    /**
+     * Our modified in-game Preferences screen (Graphics tab with motion blur and FPS counter, working Misc tab)
+     * ships inside the APK as pak900-Android.pak. It is copied next to the game data; the engine gives the higher
+     * pak number priority. Our own file, so it is simply refreshed whenever it differs.
+     */
+    private fun installOverridePak() {
+        try {
+            val bytes = assets.open("pak900-Android.pak").use { it.readBytes() }
+            val dst = File(resDir, "pak900-Android.pak")
+            if (dst.exists() && dst.length() == bytes.size.toLong() && dst.readBytes().contentEquals(bytes)) return
+            resDir.mkdirs()
+            val tmp = File(resDir, "pak900-Android.pak.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(dst)) { dst.writeBytes(bytes); tmp.delete() }
+        } catch (e: Exception) {
+            android.util.Log.e("openspades", "could not install pak900-Android.pak", e)
+        }
     }
 
     override fun onResume() {
