@@ -34,6 +34,10 @@ def prelude(stage):
 
 def read_body(path):
     text = open(path, encoding='utf-8', errors='replace').read()
+    if path.replace('\\', '/').endswith('Shaders/Fog.vs'):   # same patch as GLProgramManager::CreateShader
+        needle = "distance = min(distance * (1. / 128. / 128.), 1.);"
+        assert needle in text
+        text = "uniform float osFogOff;\n" + text.replace(needle, "distance = min(distance * (1. / 128. / 128.) * (1. - osFogOff), 1.);")
     return "\n".join("" if "#extension GL_EXT_texture_array" in l else l for l in text.split("\n"))
 
 

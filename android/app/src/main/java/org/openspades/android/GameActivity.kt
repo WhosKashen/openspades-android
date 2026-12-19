@@ -8,7 +8,9 @@ import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.SurfaceView
 import android.view.ViewGroup
+import android.widget.RelativeLayout
 import android.view.inputmethod.InputMethodManager
 import org.libsdl.app.SDLActivity
 
@@ -63,6 +65,11 @@ class GameActivity : SDLActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
+            applyDisplay()
+        } catch (e: Exception) {
+            android.util.Log.e("openspades", "applying the render resolution failed", e)
+        }
+        try {
             val layout = ControlStore(this).loadActive()
             val o = ControlsView(this, ControlsView.PLAY, layout, sink)
             o.visibility = View.GONE
@@ -73,6 +80,40 @@ class GameActivity : SDLActivity() {
             android.util.Log.e("openspades", "touch overlay failed", e)
         }
         handler.post(poll)
+    }
+
+    private fun findSurface(v: View): SurfaceView? {
+        if (v is SurfaceView) return v
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                val r = findSurface(v.getChildAt(i))
+                if (r != null) return r
+            }
+        }
+        return null
+    }
+
+    /**
+     * Render resolution (launcher > Display): the engine renders into a fixed-size buffer which Android scales to
+     * the screen. With "keep aspect" the surface is centred with black bars instead of being stretched.
+     */
+    private fun applyDisplay() {
+        val w = DisplayPrefs.width(this)
+        val h = DisplayPrefs.height(this)
+        if (w < 320 || h < 240) return // native
+        val sv = findSurface(window.decorView) ?: return
+        sv.holder.setFixedSize(w, h)
+        if (DisplayPrefs.keepAspect(this)) {
+            val dm = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(dm)
+            val sw = maxOf(dm.widthPixels, dm.heightPixels).toFloat()
+            val sh = minOf(dm.widthPixels, dm.heightPixels).toFloat()
+            val scale = minOf(sw / w, sh / h)
+            val lp = RelativeLayout.LayoutParams((w * scale).toInt(), (h * scale).toInt())
+            lp.addRule(RelativeLayout.CENTER_IN_PARENT)
+            sv.layoutParams = lp
+        }
     }
 
     override fun onDestroy() {

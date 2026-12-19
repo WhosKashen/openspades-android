@@ -743,6 +743,10 @@ namespace spades {
 			layouter.AddToggleField(_Tr("Preferences", "Camera Motion Blur"), "r_cameraBlur");
 			layouter.AddInfoLine(_Tr("Preferences", "Smears the image while turning. OFF is faster."));
 
+			layouter.AddHeading(_Tr("Preferences", "Fog"));
+			layouter.AddToggleField(_Tr("Preferences", "Distance Fog"), "r_fog");
+			layouter.AddInfoLine(_Tr("Preferences", "OFF shows the whole map without fog."));
+
 			layouter.AddHeading(_Tr("Preferences", "FPS Counter"));
 			layouter.AddToggleField(_Tr("Preferences", "Show FPS"), "cg_fpsCounter");
 			layouter.AddChoiceField(_Tr("Preferences", "Position"), "cg_fpsPos",
@@ -757,8 +761,7 @@ namespace spades {
 			layouter.AddInfoLine(_Tr("Preferences", "FPS is measured from real rendered frames."));
 
 			layouter.AddHeading(_Tr("Preferences", "Other"));
-			layouter.AddInfoLine(_Tr("Preferences", "Renderer quality options are fixed at start-up and are"));
-			layouter.AddInfoLine(_Tr("Preferences", "not available in a running match."));
+			layouter.AddInfoLine(_Tr("Preferences", "Resolution: launcher > Display / Resolution (next Play)."));
 			layouter.FinishLayout();
 		}
 	}

@@ -35,3 +35,7 @@
 - Misc tab: the stock tab only had "Enable Startup Window" (no startup window exists on Android). Replaced with working Master Volume (`s_gain`), Hide HUD, Show Statistics and an Android note. Delivered as a script override pak (`pak900-Android.pak` built from `android-override/` by ci/make_override_pak.py, copied by the launcher).
 - Settings persistence: SPConfig.cfg written atomically (tmp + fsync + rename, previous kept as .bak, restored if missing), flushed on background/terminate events, every 30 s in-game and when leaving the client loop. Touch layouts autosave (SharedPreferences).
 - Not done: launcher Graphics/Audio/Profile/Multiplayer pages, Low/Medium/High blur levels (the filter has no strength parameter), measured before/after FPS (needs the device).
+
+## Round 9
+- Fog on/off at run time (`r_fog`, in-game Preferences > Graphics): Fog.vs gets a `uniform float osFogOff` (GLSL ES 3.00 has no uniform initializers) and GLProgramManager::SetFogEnabled() updates every linked program. glslang: 166/166 variants still pass with the patched Fog.vs.
+- Render resolution (launcher > Display / Resolution): fixed-size surface (SurfaceHolder.setFixedSize) applied at game start, optional aspect-correct black bars. Presets 16:9, 4:3, ultra-wide, custom.

@@ -531,13 +531,38 @@ index 6e4f0f7..cde671a 100644
  		public:
  			GLProgram(IGLDevice *, std::string name = "(unnamed)");
 diff --git a/Sources/Draw/GLProgramManager.cpp b/Sources/Draw/GLProgramManager.cpp
-index 692397e..0569938 100644
+index 692397e..26f0e53 100644
 --- a/Sources/Draw/GLProgramManager.cpp
 +++ b/Sources/Draw/GLProgramManager.cpp
-@@ -141,6 +141,59 @@ namespace spades {
+@@ -138,9 +138,84 @@ namespace spades {
+ 			SPLog("Successfully linked GLSL program '%s' in %.3fms", name.c_str(),
+ 			      sw.GetTime() * 1000.);
+ 			// p->Validate();
++			if (!fogEnabled)
++				ApplyFogScale(p);
  			return p;
  		}
  
++		void GLProgramManager::ApplyFogScale(GLProgram *p) {
++#ifdef __ANDROID__
++			if (!p || !p->IsLinked())
++				return;
++			p->Use();
++			IGLDevice::Integer loc = device->GetUniformLocation(p->GetHandle(), "osFogOff");
++			if (loc >= 0)
++				device->Uniform(loc, fogEnabled ? 0.f : 1.f);
++#endif
++		}
++
++		void GLProgramManager::SetFogEnabled(bool enabled) {
++			if (enabled == fogEnabled)
++				return;
++			fogEnabled = enabled;
++			SPLog("Fog %s", enabled ? "enabled" : "disabled");
++			for (auto &kv : programs)
++				ApplyFogScale(kv.second);
++		}
++
 +#ifdef __ANDROID__
 +		// ---- OpenGL ES 3.0 translation of the (GLSL 1.10 style) OpenSpades shaders ----
 +		// The shipped shaders use `attribute`/`varying`/`gl_FragColor`/`texture2D`/`shadow2D`
@@ -594,8 +619,24 @@ index 692397e..0569938 100644
  		GLShader *GLProgramManager::CreateShader(const std::string &name) {
  			SPADES_MARK_FUNCTION();
  
-@@ -161,6 +214,11 @@ namespace spades {
+@@ -159,8 +234,27 @@ namespace spades {
  
+ 			GLShader *s = new GLShader(device, type);
+ 
++#ifdef __ANDROID__
++			// Runtime fog switch (Preferences > Graphics > Fog). The stock Fog.vs hard-codes the fog
++			// density, so it gets a uniform (default 0 = fog on; GLSL ES 3.00 has no uniform initializers) that SetFogEnabled() changes.
++			if (name == "Shaders/Fog.vs") {
++				const std::string needle = "distance = min(distance * (1. / 128. / 128.), 1.);";
++				size_t at = text.find(needle);
++				if (at == std::string::npos)
++					SPRaise("Fog.vs does not have the expected fog line; cannot add the fog switch");
++				text.replace(at, needle.size(),
++				             "distance = min(distance * (1. / 128. / 128.) * (1. - osFogOff), 1.);");
++				text = "uniform float osFogOff;\n" + text;
++			}
++#endif
++
  			std::string finalSource;
  
 +#ifdef __ANDROID__
@@ -606,7 +647,7 @@ index 692397e..0569938 100644
  			if (settings.r_hdr) {
  				finalSource += "#define USE_HDR 1\n";
  				finalSource += "#define LINEAR_FRAMEBUFFER 1\n";
-@@ -180,8 +238,21 @@ namespace spades {
+@@ -180,8 +274,21 @@ namespace spades {
  				finalSource += "#define USE_SSAO 0\n";
  			}
  
@@ -628,11 +669,54 @@ index 692397e..0569938 100644
  			s->AddSource(finalSource);
  
  			Stopwatch sw;
+diff --git a/Sources/Draw/GLProgramManager.h b/Sources/Draw/GLProgramManager.h
+index 3c1ab40..3028ff4 100644
+--- a/Sources/Draw/GLProgramManager.h
++++ b/Sources/Draw/GLProgramManager.h
+@@ -37,6 +37,9 @@ namespace spades {
+ 			std::map<std::string, GLProgram *> programs;
+ 			std::map<std::string, GLShader *> shaders;
+ 
++			bool fogEnabled = true;
++			void ApplyFogScale(GLProgram *);
++
+ 			GLProgram *CreateProgram(const std::string &name);
+ 			GLShader *CreateShader(const std::string &name);
+ 
+@@ -47,6 +50,9 @@ namespace spades {
+ 
+ 			GLProgram *RegisterProgram(const std::string &name);
+ 			GLShader *RegisterShader(const std::string &name);
++
++			/** OpenGL ES only: turns the distance fog on/off in every linked program at run time. */
++			void SetFogEnabled(bool enabled);
+ 		};
+ 	}
+ }
 diff --git a/Sources/Draw/GLRenderer.cpp b/Sources/Draw/GLRenderer.cpp
-index 41ca003..91a503d 100644
+index 41ca003..00e4e3c 100644
 --- a/Sources/Draw/GLRenderer.cpp
 +++ b/Sources/Draw/GLRenderer.cpp
-@@ -889,6 +889,10 @@ namespace spades {
+@@ -67,6 +67,8 @@
+ #include "IGLDevice.h"
+ #include "IGLShadowMapRenderer.h"
+ 
++DEFINE_SPADES_SETTING(r_fog, "1");
++
+ namespace spades {
+ 	namespace draw {
+ 		// TODO: raise error for any calls after Shutdown().
+@@ -454,6 +456,9 @@ namespace spades {
+ 
+ 			EnsureInitialized();
+ 
++			// run-time fog switch (OpenGL ES)
++			programManager->SetFogEnabled(r_fog ? true : false);
++
+ 			if (def.radialBlur < 0.f || def.radialBlur > 1.f)
+ 				SPRaise("Invalid value of radialBlur.");
+ 			sceneDef = def;
+@@ -889,6 +894,10 @@ namespace spades {
  
  				if (settings.r_cameraBlur && !sceneDef.denyCameraBlur) {
  					GLProfiler::Context p(*profiler, "Camera Blur");

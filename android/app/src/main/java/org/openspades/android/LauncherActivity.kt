@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -66,6 +67,7 @@ class LauncherActivity : Activity() {
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         right.addView(button("Touch Controls") { startActivity(Intent(this, ControlsEditorActivity::class.java)) })
         right.addView(button("Game Files") { showGameFiles() })
+        right.addView(button("Display / Resolution") { showDisplay() })
         right.addView(button("Diagnostics") { showDiagnostics() })
         right.addView(button("Share logs") { shareLogs() })
         right.addView(button("Exit") { exitApp() })
@@ -211,7 +213,7 @@ class LauncherActivity : Activity() {
             "Game files: installed (" + have + "/" + GameFiles.REQUIRED.size + ")"
         else
             "Game files: MISSING (" + have + "/" + GameFiles.REQUIRED.size + "). Open Game Files to download them."
-        layoutInfo.text = "Touch layout: " + store.active
+        layoutInfo.text = "Touch layout: " + store.active + "\nResolution: " + DisplayPrefs.describe(this)
         play.isEnabled = dataOk(); play.alpha = if (dataOk()) 1f else 0.4f
     }
 
@@ -232,6 +234,54 @@ class LauncherActivity : Activity() {
             } catch (e: Exception) { "Import failed: " + e.message }
             runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); refresh(); gfRefresh?.invoke() }
         }
+    }
+
+    // ---- Display / resolution -----------------------------------------------------------------
+    private fun showDisplay() {
+        val ll = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)) }
+        val group = android.widget.RadioGroup(this)
+        val curW = DisplayPrefs.width(this)
+        val curH = DisplayPrefs.height(this)
+        var matched = -1
+        for ((i, p) in DisplayPrefs.PRESETS.withIndex()) {
+            val rb = android.widget.RadioButton(this).apply { text = p.label; id = 1000 + i }
+            group.addView(rb)
+            if (p.w == curW && p.h == curH) matched = i
+        }
+        val customId = 2000
+        group.addView(android.widget.RadioButton(this).apply { text = "Custom width x height"; id = customId })
+        group.check(if (matched >= 0) 1000 + matched else customId)
+        val wBox = EditText(this).apply { hint = "width"; inputType = android.text.InputType.TYPE_CLASS_NUMBER; setText(if (curW > 0) curW.toString() else "") }
+        val hBox = EditText(this).apply { hint = "height"; inputType = android.text.InputType.TYPE_CLASS_NUMBER; setText(if (curH > 0) curH.toString() else "") }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(wBox, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(TextView(this).apply { text = " x " })
+        row.addView(hBox, LinearLayout.LayoutParams(0, -2, 1f))
+        val keep = android.widget.CheckBox(this).apply { text = "Keep aspect ratio (black bars instead of stretching)"; isChecked = DisplayPrefs.keepAspect(this@LauncherActivity) }
+        val note = TextView(this).apply {
+            textSize = 12f
+            text = "Lower resolution = faster. Takes effect the next time you press Play. 1920 x 720 is an ultra-wide 8:3 shape; " +
+                "a real 4:3 picture is 960 x 720. Allowed range 320 x 240 to 4096 x 4096."
+        }
+        ll.addView(group); ll.addView(row); ll.addView(keep); ll.addView(note)
+        val sv = ScrollView(this); sv.addView(ll)
+        android.app.AlertDialog.Builder(this).setTitle("Display / Resolution").setView(sv)
+            .setPositiveButton("Save") { _, _ ->
+                val id = group.checkedRadioButtonId
+                var w = 0
+                var h = 0
+                if (id in 1000 until 1000 + DisplayPrefs.PRESETS.size) {
+                    w = DisplayPrefs.PRESETS[id - 1000].w; h = DisplayPrefs.PRESETS[id - 1000].h
+                } else {
+                    w = wBox.text.toString().toIntOrNull() ?: 0
+                    h = hBox.text.toString().toIntOrNull() ?: 0
+                    if (w in 1..4096 && h in 1..4096 && (w < 320 || h < 240)) { w = 0; h = 0 }
+                    if (w > 4096 || h > 4096) { w = 4096.coerceAtMost(w); h = 4096.coerceAtMost(h) }
+                }
+                DisplayPrefs.save(this, w, h, keep.isChecked)
+                refresh()
+                Toast.makeText(this, "Saved: " + DisplayPrefs.describe(this), Toast.LENGTH_SHORT).show()
+            }.setNegativeButton("Cancel", null).show()
     }
 
     // ---- Game Files (download / import / verify) ----------------------------------------------
