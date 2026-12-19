@@ -53,8 +53,12 @@ do_gradle() {
   for attempt in 1 2 3 4 5; do
     if ( cd android && gradle --no-daemon --console=plain assembleDebug -Pandroid.native.buildOutput=verbose \
            -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 \
-           -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000 ); then
+           -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000 ) 2>&1 | tee /tmp/gradle-attempt.log; then
       ok=1; break
+    fi
+    # Only a download problem is worth retrying; a real compile error will not fix itself.
+    if ! grep -qE "status code 429|Could not GET|Could not resolve|Read timed out|Connection reset" /tmp/gradle-attempt.log; then
+      echo "Gradle failed with a non-network error; not retrying."; exit 1
     fi
     echo "Gradle attempt $attempt failed; waiting before retry (rate limit / network?)"
     sleep $((attempt * 45))

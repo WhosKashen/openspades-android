@@ -321,6 +321,8 @@ class LauncherActivity : Activity() {
         done()
     }
 
+    private val reportsDir get() = File(userDir, "reports")
+
     private fun archiveLog() {
         try {
             val log = File(userDir, "SystemMessages.log")
